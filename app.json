@@ -2,7 +2,7 @@
   "expo": {
     "name": "Flux",
     "slug": "flux",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "flux",
@@ -17,7 +17,7 @@
       "predictiveBackGestureEnabled": true,
       "package": "com.scientiac.flux",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 20100
+      "versionCode": 20200
     },
     "web": {
       "output": "static",
@@ -31,7 +31,7 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#cde1cf",
+          "backgroundColor": "#00aa88",
           "dark": {
             "backgroundColor": "#122615",
             "image": "./assets/images/splash-icon-dark.png"
