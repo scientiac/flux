@@ -20,3 +20,52 @@ It connects to your github and has the ability to create and edit markdown files
 My sister didn't want to learn git and GitHub just to post some posts and blogs on her portfolio. So, I wanted to make it easy for her to just write and push to publish, leveraging GitHub pages and static site generators without having to know how they work under the hood. 
 
 And importantly, without having to pay a subscription to something not very essential while struggling to sustain life as a student.
+
+## Development (Expo Go)
+
+```sh
+npm ci
+npx expo start --go --tunnel   # --tunnel because the phone can't reach WSL2 directly
+```
+
+Open the URL from inside the Expo Go app (its own QR scanner), not the phone camera. For GitHub login, set the OAuth App's callback URL to the `exp://…` redirect URI printed in the terminal, and set it back to `flux://` before installing a release APK. Material You colours aren't available in Expo Go; the app falls back to the default palette there.
+
+## Building
+
+Flux builds on GitHub Actions; no Expo/EAS account is needed. See [`.github/workflows/android.yml`](.github/workflows/android.yml).
+
+- **Push to `master`**: builds a signed APK. If the `version` in `app.json` hasn't been released yet, it's published automatically as GitHub Release `vX.Y.Z` (the tag is created for you). Pushes that don't change the version only build.
+- **Pull requests**: build only; the APK is attached to the workflow run.
+- **Tag `vX.Y.Z`** (optional): builds and publishes that version.
+
+To ship an update, bump `version` and `android.versionCode` in `app.json` and push:
+
+```sh
+git commit -am "chore!(version): 2.0.1" && git push
+```
+
+`android.versionCode` must increase with every release. The convention is `major*10000 + minor*100 + patch` (2.0.0 → 20000).
+
+### Signing
+
+Release APKs are signed by an Expo config plugin ([`plugins/withReleaseSigning.js`](plugins/withReleaseSigning.js)) that reads the key from these env vars or Gradle properties:
+`FLUX_KEYSTORE_PATH`, `FLUX_KEYSTORE_PASSWORD`, `FLUX_KEY_ALIAS`, `FLUX_KEY_PASSWORD`.
+
+1. Get a keystore:
+   - **Keep existing installs updatable:** download the keystore EAS used, via `npx eas-cli credentials -p android` → *Keystore* → *Download existing keystore*. Android only installs an update when it's signed with the same key.
+   - **Or start fresh:** `./scripts/create-keystore.sh`. Anyone with an EAS-signed build then has to uninstall it once.
+2. Add the repository secrets `ANDROID_KEYSTORE_BASE64` (`base64 -w0 your.jks`), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+
+Back up the keystore and its password: if you lose them, you can never ship an update to existing installs again.
+
+### Local build
+
+```sh
+npm ci
+npx expo prebuild -p android --clean
+# put FLUX_* in ~/.gradle/gradle.properties, or export them
+cd android && ./gradlew assembleRelease
+# → android/app/build/outputs/apk/release/app-release.apk
+```
+
+For development, run `npx expo run:android`.

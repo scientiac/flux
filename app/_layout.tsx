@@ -1,22 +1,20 @@
-import { useColorScheme } from '@/hooks/use-color-scheme';
+import { useColorScheme } from '../hooks/use-color-scheme';
 import { useMaterial3Theme } from '@pchmn/expo-material3-theme';
-import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useMemo } from 'react';
-import { MD3DarkTheme, MD3LightTheme, PaperProvider, adaptNavigationTheme } from 'react-native-paper';
+import * as SystemUI from 'expo-system-ui';
+import { useEffect, useMemo } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { PaperProvider } from 'react-native-paper';
 import 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { buildExpressiveTheme } from '../constants/theme';
 import { AppProvider } from '../context/AppContext';
 
 export const unstable_settings = {
   anchor: 'index',
 };
-
-import * as SplashScreen from 'expo-splash-screen';
-import * as SystemUI from 'expo-system-ui';
-import { useEffect } from 'react';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
@@ -27,28 +25,24 @@ export default function RootLayout() {
 
   const { NavigationTheme, PaperTheme } = useMemo(() => {
     const isDark = colorScheme === 'dark';
-    const paperTheme = isDark
-      ? { ...MD3DarkTheme, colors: { ...MD3DarkTheme.colors, ...theme.dark } }
-      : { ...MD3LightTheme, colors: { ...MD3LightTheme.colors, ...theme.light } };
-    const { LightTheme, DarkTheme: NavDarkTheme } = adaptNavigationTheme({
-      reactNavigationLight: DefaultTheme,
-      reactNavigationDark: DarkTheme,
-      materialLight: MD3LightTheme,
-      materialDark: MD3DarkTheme,
-    });
-
-    const combinedTheme = isDark ? NavDarkTheme : LightTheme;
+    const paperTheme = buildExpressiveTheme(isDark, theme);
+    const navBase = isDark ? DarkTheme : DefaultTheme;
 
     return {
       PaperTheme: paperTheme,
       NavigationTheme: {
-        ...combinedTheme,
+        ...navBase,
+        dark: isDark,
         colors: {
-          ...combinedTheme.colors,
-          ...paperTheme.colors,
+          ...navBase.colors,
+          primary: paperTheme.colors.primary,
           background: paperTheme.colors.background,
-        }
-      }
+          card: paperTheme.colors.surface,
+          text: paperTheme.colors.onSurface,
+          border: paperTheme.colors.outlineVariant,
+          notification: paperTheme.colors.error,
+        },
+      },
     };
   }, [colorScheme, theme]);
 
@@ -63,7 +57,8 @@ export default function RootLayout() {
           <AppProvider>
             <ThemeProvider value={NavigationTheme}>
               <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right' }}>
-                <Stack.Screen name="index" />
+                {/* Replacing back to the sites list should look like going back. */}
+                <Stack.Screen name="index" options={{ animationTypeForReplace: 'pop' }} />
               </Stack>
               <StatusBar style="auto" />
             </ThemeProvider>

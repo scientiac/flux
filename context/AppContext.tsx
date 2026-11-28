@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AppToast from '../components/AppToast';
+import { clearAll as clearRepoStore, onStoreEvent, refresh as refreshRepo } from '../lib/repo-store';
 
 interface RepoConfig {
     contentDir: string;
@@ -40,10 +41,6 @@ export interface AppContextType {
     // Decoupled Caches
     cachedRepos: any[];
     setCachedRepos: (repos: any[]) => Promise<void>;
-    repoCache: { [repoPath: string]: any[] };
-    setRepoFileCache: (repoPath: string, files: any[]) => Promise<void>;
-    assetCache: { [repoPath: string]: any[] };
-    setRepoAssetCache: (repoPath: string, assets: any[]) => Promise<void>;
     localDrafts: Draft[];
     saveDraft: (draft: Draft) => Promise<void>;
     deleteDraft: (draftId: string) => Promise<void>;
@@ -54,8 +51,6 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const STORAGE_KEY = 'flux_settings_v3';
 const REPO_CACHE_KEY = 'flux_cache_repos';
-const FILE_CACHE_PREFIX = 'flux_cache_files_';
-const ASSET_CACHE_PREFIX = 'flux_cache_assets_';
 const DRAFTS_KEY = 'flux_local_drafts';
 
 const DEFAULT_REPO_CONFIG: RepoConfig = {
@@ -78,13 +73,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const [isConfigLoading, setIsConfigLoading] = useState(true);
     const [hasAutoRedirected, setHasAutoRedirected] = useState(false);
     const [cachedRepos, setCachedReposInternal] = useState<any[]>([]);
-    const [repoCache, setRepoCache] = useState<{ [repoPath: string]: any[] }>({});
-    const [assetCache, setAssetCache] = useState<{ [repoPath: string]: any[] }>({});
     const [localDrafts, setLocalDrafts] = useState<Draft[]>([]);
     const [toast, setToast] = useState({ visible: false, message: '', type: 'info' as 'success' | 'error' | 'info' });
 
     const settingsPendingSave = useRef<boolean>(false);
-    const cachePendingSave = useRef<{ [repoPath: string]: boolean }>({});
 
     // Initial Load - Settings & Repos
     useEffect(() => {
@@ -100,20 +92,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 if (storedRepos) setCachedReposInternal(JSON.parse(storedRepos));
                 if (storedDrafts) setLocalDrafts(JSON.parse(storedDrafts));
 
-                // Load active repo's file and asset cache if exists
-                const activeRepo = JSON.parse(storedSettings || '{}').repo;
-                if (activeRepo) {
-                    const [storedFiles, storedAssets] = await Promise.all([
-                        AsyncStorage.getItem(FILE_CACHE_PREFIX + activeRepo),
-                        AsyncStorage.getItem(ASSET_CACHE_PREFIX + activeRepo)
-                    ]);
-                    if (storedFiles) {
-                        setRepoCache(prev => ({ ...prev, [activeRepo]: JSON.parse(storedFiles) }));
-                    }
-                    if (storedAssets) {
-                        setAssetCache(prev => ({ ...prev, [activeRepo]: JSON.parse(storedAssets) }));
-                    }
-                }
             } catch (e) {
                 console.error('[AppContext] Init failed', e);
             } finally {
@@ -137,36 +115,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }, 800);
         return () => clearTimeout(timer);
     }, [config, isConfigLoading]);
-
-    // Debounced Repo & Asset Cache Persistence
-    useEffect(() => {
-        if (isConfigLoading) return;
-        const reposToSave = Object.entries(cachePendingSave.current).filter(([_, pending]) => pending);
-        if (reposToSave.length === 0) return;
-
-        const timer = setTimeout(async () => {
-            for (const [repoPath, _] of reposToSave) {
-                try {
-                    const fileData = repoCache[repoPath];
-                    const assetData = assetCache[repoPath];
-
-                    const promises = [];
-                    if (fileData) promises.push(AsyncStorage.setItem(FILE_CACHE_PREFIX + repoPath, JSON.stringify(fileData)));
-                    if (assetData) promises.push(AsyncStorage.setItem(ASSET_CACHE_PREFIX + repoPath, JSON.stringify(assetData)));
-
-                    if (promises.length > 0) {
-                        await Promise.all(promises);
-                        cachePendingSave.current[repoPath] = false;
-                        console.log(`[AppContext] Cache for ${repoPath} persisted`);
-                    }
-                } catch (e) {
-                    console.error(`[AppContext] Cache save failed for ${repoPath}`, e);
-                }
-            }
-        }, 1500); // Longer debounce for heavy file lists
-
-        return () => clearTimeout(timer);
-    }, [repoCache, assetCache, isConfigLoading]);
 
     const updateConfig = useCallback((newFields: Partial<AppConfig>) => {
         settingsPendingSave.current = true;
@@ -195,12 +143,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 repoConfigs: newConfigs,
             };
         });
-        // Clear caches for this repo
-        setRepoCache(prev => { const n = { ...prev }; delete n[repoPath]; return n; });
-        setAssetCache(prev => { const n = { ...prev }; delete n[repoPath]; return n; });
         try {
-            await AsyncStorage.removeItem(`${FILE_CACHE_PREFIX}${repoPath}`);
-            await AsyncStorage.removeItem(`${ASSET_CACHE_PREFIX}${repoPath}`);
             // Remove drafts for this repo
             setLocalDrafts(prev => {
                 const updated = prev.filter(d => d.repoPath !== repoPath);
@@ -219,16 +162,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } catch (e) {
             console.error('[AppContext] Repo cache failed', e);
         }
-    }, []);
-
-    const setRepoFileCache = useCallback(async (repoPath: string, files: any[]) => {
-        cachePendingSave.current[repoPath] = true;
-        setRepoCache(prev => ({ ...prev, [repoPath]: files }));
-    }, []);
-
-    const setRepoAssetCache = useCallback(async (repoPath: string, assets: any[]) => {
-        cachePendingSave.current[repoPath] = true;
-        setAssetCache(prev => ({ ...prev, [repoPath]: assets }));
     }, []);
 
     const saveDraft = useCallback(async (draft: Draft) => {
@@ -254,6 +187,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
     }, []);
 
+    const dismissToast = useCallback(() => {
+        setToast(prev => ({ ...prev, visible: false }));
+    }, []);
+
     const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
         setToast({ visible: true, message, type });
     }, []);
@@ -261,12 +198,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const resetConfig = useCallback(async () => {
         setConfig(DEFAULT_CONFIG);
         setCachedReposInternal([]);
-        setRepoCache({});
-        setAssetCache({});
+        clearRepoStore();
         const keys = await AsyncStorage.getAllKeys();
         const toDelete = keys.filter(k => k.startsWith('flux_'));
         await AsyncStorage.multiRemove(toDelete);
     }, []);
+
+    // Background sync results from the repo store.
+    useEffect(() => onStoreEvent(e => {
+        if (e.type === 'done') {
+            if (e.op.label) showToast(e.op.label, 'success');
+            return;
+        }
+        // A publish that GitHub rejected must never lose the text: keep it as a local draft.
+        if (e.op.kind === 'put' && e.content !== undefined) {
+            const name = e.op.path.split('/').pop()?.replace(/\.(md|markdown)$/i, '') || 'Recovered post';
+            saveDraft({ id: Date.now().toString(), title: name, content: e.content, lastModified: new Date().toISOString(), repoPath: e.op.repo });
+            showToast(`Publish failed (${e.error}). Saved as a draft.`, 'error');
+        } else {
+            showToast(`Sync failed: ${e.error}`, 'error');
+        }
+    }), [saveDraft, showToast]);
+
+    // Warm every configured site's tree in the background so switching sites is instant.
+    useEffect(() => {
+        if (isConfigLoading) return;
+        for (const [repo, rc] of Object.entries(config.repoConfigs)) refreshRepo(repo, { contentDir: rc.contentDir });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isConfigLoading]);
 
     const contextValue = useMemo(() => ({
         config,
@@ -279,15 +238,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setHasAutoRedirected,
         cachedRepos,
         setCachedRepos,
-        repoCache,
-        setRepoFileCache,
-        assetCache,
-        setRepoAssetCache,
         localDrafts,
         saveDraft,
         deleteDraft,
         showToast
-    }), [config, isConfigLoading, hasAutoRedirected, cachedRepos, repoCache, assetCache, localDrafts, showToast]);
+    }), [config, isConfigLoading, hasAutoRedirected, cachedRepos, localDrafts, showToast]);
 
     return (
         <AppContext.Provider value={contextValue}>
@@ -296,7 +251,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 visible={toast.visible}
                 message={toast.message}
                 type={toast.type}
-                onDismiss={() => setToast(prev => ({ ...prev, visible: false }))}
+                onDismiss={dismissToast}
             />
         </AppContext.Provider>
     );

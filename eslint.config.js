@@ -7,4 +7,10 @@ module.exports = defineConfig([
   {
     ignores: ['dist/*'],
   },
+  {
+    rules: {
+      // `// ...` between JSX children renders as text and crashes on native.
+      'react/jsx-no-comment-textnodes': 'error',
+    },
+  },
 ]);

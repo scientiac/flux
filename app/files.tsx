@@ -1,21 +1,33 @@
-import { MaterialCommunityIcons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import axios from 'axios';
-import { Buffer } from 'buffer';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
-import { Image } from 'expo-image';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
+import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
 import * as ExpoSplashScreen from 'expo-splash-screen';
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Dimensions, FlatList, GestureResponderEvent, Linking, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { Appbar, Avatar, Button, Dialog, Divider, FAB, IconButton, Menu, Portal, Searchbar, SegmentedButtons, Surface, Text, TextInput, TouchableRipple, useTheme } from 'react-native-paper';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import React, { startTransition, useCallback, useEffect, useMemo, useState } from 'react';
+import { BackHandler, Dimensions, GestureResponderEvent, Linking, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { Avatar, Button, Dialog, FAB, Portal, Text, TouchableRipple, useTheme } from 'react-native-paper';
+import TopBar from '../components/TopBar';
+import SearchField from '../components/SearchField';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ConfirmDialog, { Em } from '../components/ConfirmDialog';
+import Field from '../components/Field';
+import Animated, { Easing, FadeInLeft, FadeInRight, useSharedValue } from 'react-native-reanimated';
 import { Draft, useAppContext } from '../context/AppContext';
+import ExpressiveLoadingIndicator from '../components/expressive/LoadingIndicator';
+import { getToken, rawHeaders } from '../lib/github';
+import { dirExists, listDir, moveDir, moveFile, peekBody, putFile, putText, refresh, removeDir, removeFile, requestBody, useBodiesVersion, useRepo } from '../lib/repo-store';
+import SlidingTabContainer from '../components/SlidingTabContainer';
+import TabSwitcher from '../components/TabSwitcher';
+import { FlashList } from '@shopify/flash-list';
+import ItemMenu, { type ItemMenuHandle, type MenuEntry } from '../components/ItemMenu';
+import AssetCard, { AssetViewer } from '../components/AssetCard';
+import PostCard, { FolderChip } from '../components/PostCard';
+import { AssetGridSkeleton, CardGridSkeleton } from '../components/Skeleton';
+import { imageSource } from '../lib/asset-path';
+import { previewOf, type Preview } from '../lib/post-preview';
+import { classifyFile, isEditable, notEditableMessage } from '../lib/file-types';
+import { useAppNavigation } from '../hooks/use-app-navigation';
 
 const { width } = Dimensions.get('window');
 const COLUMN_COUNT = 2;
@@ -23,29 +35,6 @@ const ASSET_SPACING = 12;
 const ASSET_CONTAINER_PADDING = 16;
 const ASSET_ITEM_WIDTH = (width - (ASSET_CONTAINER_PADDING * 2) - ASSET_SPACING) / COLUMN_COUNT;
 
-// Enable LayoutAnimation on Android
-
-
-// Inline sliding tab container
-const SlidingTabContainer = ({ children, selectedIndex }: { children: React.ReactNode[]; selectedIndex: number }) => {
-    const translateX = useSharedValue(0);
-    useEffect(() => {
-        translateX.value = withTiming(-selectedIndex * width, {
-            duration: 300,
-            easing: Easing.bezier(0.25, 0.1, 0.25, 1),
-        });
-    }, [selectedIndex]);
-    const animatedStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }] }));
-    return (
-        <View style={{ flex: 1, overflow: 'hidden' }}>
-            <Animated.View style={[{ flexDirection: 'row', flex: 1 }, animatedStyle, { width: width * React.Children.count(children) }]}>
-                {React.Children.map(children, (child, i) => (
-                    <View key={i} style={{ width, flex: 1 }}>{child}</View>
-                ))}
-            </Animated.View>
-        </View>
-    );
-};
 
 // Helper to format relative dates like GitHub/Gmail
 const formatRelativeDate = (dateString: string) => {
@@ -85,14 +74,14 @@ const ImageNameDialog = ({ visible, onDismiss, onConfirm, initialValue, extensio
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>New Asset</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label="Filename"
                     value={localValue}
                     onChangeText={setLocalValue}
                     mode="flat"
                     autoFocus
                     style={{ backgroundColor: theme.colors.surfaceVariant }}
-                    right={extension ? <TextInput.Affix text={'.' + extension} /> : null}
+                    right={extension ? <Field.Affix text={'.' + extension} /> : null}
                 />
                 {size ? (
                     <Text variant="bodySmall" style={{ marginTop: 8, opacity: 0.6, textAlign: 'right' }}>
@@ -119,7 +108,7 @@ const RenameDialog = ({ visible, onDismiss, onRename, initialValue, title = "Ren
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label={label}
                     value={localValue}
                     onChangeText={setLocalValue}
@@ -148,7 +137,7 @@ const NewFileDialog = ({ visible, onDismiss, onCreate, title, label }: { visible
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     placeholder={label}
                     value={localValue}
                     onChangeText={setLocalValue}
@@ -172,42 +161,35 @@ const NewDraftDialog = ({ visible, onDismiss, onCreate, title, repoPath, repoCon
     const theme = useTheme();
     const [localTitle, setLocalTitle] = useState('');
     const [selectedDir, setSelectedDir] = useState('');
-    const [dirs, setDirs] = useState<string[]>([]);
-    const [isLoadingDirs, setIsLoadingDirs] = useState(false);
+    const snap = useRepo(repoPath);
+    const isLoadingDirs = !snap?.hasData;
+    // Folders come from the cached tree: instant, no request.
+    const dirs = useMemo(() => {
+        if (!snap || !repoConfig) return [''];
+        const prefix = repoConfig.contentDir.replace(/^\/+|\/+$/g, '') + '/';
+        const found = new Set<string>();
+        for (const p of snap.entries.keys()) {
+            if (!p.startsWith(prefix)) continue;
+            const rest = p.slice(prefix.length);
+            const parts = rest.split('/');
+            parts.pop();
+            for (let i = 1; i <= parts.length; i++) found.add(parts.slice(0, i).join('/'));
+        }
+        return ['', ...[...found].sort()];
+    }, [snap, repoConfig]);
 
     useEffect(() => {
         if (visible) {
             setLocalTitle('');
             setSelectedDir('');
-            if (repoPath && repoConfig) fetchDirs();
         }
-    }, [visible, repoPath, repoConfig]);
-
-    const fetchDirs = async () => {
-        setIsLoadingDirs(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const res = await axios.get(`https://api.github.com/repos/${repoPath}/git/trees/HEAD?recursive=1`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            const contentDirNode = repoConfig.contentDir.replace(/\/+$/, '');
-            const paths = res.data.tree
-                .filter((node: any) => node.type === 'tree' && node.path.startsWith(contentDirNode + '/'))
-                .map((node: any) => node.path.substring(contentDirNode.length + 1));
-            setDirs(['', ...paths]);
-        } catch (e) {
-            console.error('Failed to fetch dirs', e);
-            setDirs(['']);
-        } finally {
-            setIsLoadingDirs(false);
-        }
-    };
+    }, [visible]);
 
     return (
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28, maxHeight: Dimensions.get('window').height * 0.8 }}>
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     placeholder="Draft Title"
                     value={localTitle}
                     onChangeText={setLocalTitle}
@@ -219,7 +201,7 @@ const NewDraftDialog = ({ visible, onDismiss, onCreate, title, repoPath, repoCon
                 />
                 <Text variant="labelMedium" style={{ marginBottom: 8, color: theme.colors.outline }}>Select Directory</Text>
                 {isLoadingDirs ? (
-                    <ActivityIndicator size="small" color={theme.colors.primary} style={{ margin: 16 }} />
+                    <ExpressiveLoadingIndicator style={{ margin: 16 }} />
                 ) : (
                     <View style={{ maxHeight: 150, borderRadius: 8, overflow: 'hidden', backgroundColor: theme.colors.surfaceVariant }}>
                         <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
@@ -257,7 +239,7 @@ const PublishDraftDialog = ({ visible, onDismiss, onPublish, initialTitle }: { v
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>Publish to GitHub</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label="Commit Message"
                     value={commitMsg}
                     onChangeText={setCommitMsg}
@@ -273,32 +255,6 @@ const PublishDraftDialog = ({ visible, onDismiss, onPublish, initialTitle }: { v
     );
 };
 
-const getAssetIcon = (filename: string) => {
-    const ext = filename.split('.').pop()?.toLowerCase();
-    switch (ext) {
-        // Video
-        case 'mp4': case 'm4v': case 'mov': case 'avi': case 'wmv': case 'flv': case 'mkv': case 'webm':
-            return 'movie-open';
-        // Audio
-        case 'mp3': case 'wav': case 'ogg': case 'm4a': case 'aac': case 'flac':
-            return 'music';
-        // Documents
-        case 'pdf':
-            return 'file-pdf-box';
-        case 'doc': case 'docx':
-            return 'file-word';
-        case 'xls': case 'xlsx':
-            return 'file-excel';
-        case 'ppt': case 'pptx':
-            return 'file-powerpoint';
-        case 'txt': case 'md':
-            return 'file-document';
-        case 'zip': case 'rar': case '7z': case 'tar': case 'gz':
-            return 'zip-box';
-        default:
-            return 'file-question';
-    }
-};
 
 const AssetTypeDialog = ({ visible, onDismiss, onSelect }: { visible: boolean, onDismiss: () => void, onSelect: (type: 'image' | 'video' | 'file') => void }) => {
     return (
@@ -321,210 +277,21 @@ const AssetTypeDialog = ({ visible, onDismiss, onSelect }: { visible: boolean, o
 
 // Sub-component for Asset Item
 
-const AssetItem = memo(({ item, headers, onMenuPress }: { item: any, headers: any, onMenuPress: (e: any) => void }) => {
-    const theme = useTheme();
-    const [aspectRatio, setAspectRatio] = useState<number>(1); // Default to square until loaded
 
-    const isImage = item.name.match(/\.(jpg|jpeg|png|gif|webp)$/i);
-    const icon = getAssetIcon(item.name);
 
-    return (
-        <View style={[styles.assetCard, { backgroundColor: theme.colors.surfaceVariant }]} >
-            <View style={styles.assetThumbContainer}>
-                {isImage ? (
-                    <Image
-                        source={{ uri: item.download_url, headers }}
-                        style={[styles.assetImage, { aspectRatio }]}
-                        contentFit="cover"
-                        cachePolicy="disk"
-                        onLoad={(e) => {
-                            if (e.source.width && e.source.height) {
-                                setAspectRatio(e.source.width / e.source.height);
-                            }
-                        }}
-                    />
-                ) : (
-                    <View style={styles.assetIconPlaceholder}>
-                        <MaterialCommunityIcons name={icon as any} size={48} color={theme.colors.onSurfaceVariant} />
-                    </View>
-                )}
-                <View style={styles.assetOverlay}>
-                    <IconButton
-                        icon="dots-vertical"
-                        mode="contained"
-                        containerColor="rgba(0,0,0,0.5)"
-                        iconColor="white"
-                        size={18}
-                        onPress={onMenuPress}
-                        style={{ margin: 2 }}
-                    />
-                </View>
-            </View>
-            <View style={{ backgroundColor: theme.colors.surface, padding: 4 }}>
-                <Text variant="bodySmall" numberOfLines={1} style={styles.assetName}>{item.name}</Text>
-            </View>
-        </View>
-    );
-});
 
-// Sub-component for Draft Item
-const DraftItem = memo(({ item, repoConfig, onPress, onMenuPress }: { item: any, repoConfig: any, onPress: () => void, onMenuPress: (e: any) => void }) => {
-    const theme = useTheme();
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 0, backgroundColor: theme.colors.surface }}>
-            <TouchableRipple onPress={onPress} style={{ flex: 1 }} rippleColor={theme.colors.onSurfaceVariant + '1F'} borderless={true}>
-                <View style={[styles.draftCard, { backgroundColor: 'transparent', borderColor: 'transparent', borderWidth: 0, flexDirection: 'row', alignItems: 'center' }]}>
-                    <MaterialCommunityIcons name="file-document-edit-outline" size={24} color={theme.colors.primary} style={{ marginRight: 16 }} />
-                    <View style={{ flex: 1 }}>
-                        <View style={styles.draftHeader}>
-                            <Text variant="titleMedium" numberOfLines={1} style={styles.draftTitle}>
-                                {(item.title ? item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled') + '.md'}
-                            </Text>
-                            <IconButton
-                                icon="dots-vertical"
-                                size={20}
-                                onPress={onMenuPress}
-                            />
-                        </View>
-                        <Text variant="labelSmall" style={styles.draftDate} numberOfLines={1}>
-                            {formatRelativeDate(item.lastModified)} for /{(`${repoConfig?.contentDir || ''}/${item.dirPath || ''}`).replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '')}
-                        </Text>
-                    </View>
-                </View>
-            </TouchableRipple>
-        </Surface>
-    );
-});
 
-const FileItem = memo(({ item, onMenuPress, onPress }: { item: any, onMenuPress: (e: any) => void, onPress: () => void }) => {
-    const theme = useTheme();
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 0, backgroundColor: theme.colors.surface }}>
-            <TouchableRipple onPress={onPress} style={{ flex: 1 }} rippleColor={theme.colors.onSurfaceVariant + '1F'} borderless={true}>
-                <View style={[styles.draftCard, { backgroundColor: 'transparent', borderColor: 'transparent', borderWidth: 0, flexDirection: 'row', alignItems: 'center' }]}>
-                    <MaterialCommunityIcons name="file-document-outline" size={24} color={theme.colors.outline} style={{ marginRight: 16 }} />
-                    <View style={{ flex: 1 }}>
-                        <View style={styles.draftHeader}>
-                            <Text variant="titleMedium" numberOfLines={1} style={styles.draftTitle}>{item.name}</Text>
-                            <IconButton
-                                icon="dots-vertical"
-                                size={20}
-                                onPress={onMenuPress}
-                            />
-                        </View>
-                        {item.lastModified && (
-                            <Text variant="labelSmall" style={styles.draftDate}>
-                                {formatRelativeDate(item.lastModified)}
-                            </Text>
-                        )}
-                    </View>
-                </View>
-            </TouchableRipple>
-        </Surface>
-    );
-});
-
-const SkeletonItem = memo(({ isGrid }: { isGrid?: boolean }) => {
-    const theme = useTheme();
-    const opacity = useSharedValue(0.1);
-
-    useEffect(() => {
-        opacity.value = withRepeat(
-            withSequence(
-                withTiming(0.25, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
-                withTiming(0.1, { duration: 1000, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-        );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-        opacity: opacity.value,
-    }));
-
-    if (isGrid) {
-        return (
-            <Animated.View style={[animatedStyle, { width: ASSET_ITEM_WIDTH, height: ASSET_ITEM_WIDTH * (0.8 + Math.random() * 0.6), marginVertical: 6, borderRadius: 16, backgroundColor: theme.colors.onSurfaceVariant }]} />
-        );
-    }
-
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 0, backgroundColor: theme.colors.surface }}>
-            <View style={{ padding: 16, height: 76, flexDirection: 'row', alignItems: 'center' }}>
-                <Animated.View style={[animatedStyle, { width: 24, height: 24, borderRadius: 12, backgroundColor: theme.colors.onSurfaceVariant, marginRight: 16 }]} />
-                <View style={{ flex: 1, justifyContent: 'center' }}>
-                    <Animated.View style={[animatedStyle, { height: 18, width: '70%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4, marginBottom: 8 }]} />
-                    <Animated.View style={[animatedStyle, { height: 12, width: '30%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                </View>
-            </View>
-        </Surface>
-    );
-});
-
-const ListingSkeleton = memo(({ isGrid }: { isGrid?: boolean }) => {
-    const items = Array.from({ length: isGrid ? 16 : 12 });
-    if (isGrid) {
-        return (
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: ASSET_CONTAINER_PADDING }}>
-                <View style={{ width: ASSET_ITEM_WIDTH }}>
-                    {Array.from({ length: 6 }).map((_, i) => <SkeletonItem key={i} isGrid />)}
-                </View>
-                <View style={{ width: ASSET_ITEM_WIDTH }}>
-                    {Array.from({ length: 6 }).map((_, i) => <SkeletonItem key={i * 2 + 1} isGrid />)}
-                </View>
-            </View>
-        );
-    }
-    return (
-        <View style={{ paddingHorizontal: 0, width: '100%' }}>
-            {items.map((_, i) => <SkeletonItem key={i} />)}
-        </View>
-    );
-});
-
-// Sub-component for Directory Item
-const DirItem = memo(({ item, onPress, onMenuPress }: { item: any, onPress: () => void, onMenuPress?: (e: any) => void }) => {
-    const theme = useTheme();
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 0, backgroundColor: theme.colors.surfaceVariant }}>
-            <TouchableRipple onPress={onPress} style={{ flex: 1 }} rippleColor={theme.colors.onSurfaceVariant + '1F'} borderless={true}>
-                <View style={[styles.draftCard, { backgroundColor: 'transparent', borderColor: 'transparent', borderWidth: 0, flexDirection: 'row', alignItems: 'center' }]}>
-                    <MaterialCommunityIcons
-                        name="folder"
-                        size={24}
-                        color={theme.colors.primary}
-                        style={{ marginRight: 16 }}
-                    />
-                    <View style={{ flex: 1 }}>
-                        <View style={styles.draftHeader}>
-                            <Text variant="titleMedium" numberOfLines={1} style={[styles.draftTitle, { color: theme.colors.onSurface }]}>
-                                {item.name}
-                            </Text>
-                            {onMenuPress && (
-                                <IconButton
-                                    icon="dots-vertical"
-                                    size={20}
-                                    onPress={onMenuPress}
-                                />
-                            )}
-                        </View>
-                    </View>
-                </View>
-            </TouchableRipple>
-        </Surface>
-    );
-});
 
 
 export default function Files() {
-    const { config, repoCache, setRepoFileCache, assetCache, setRepoAssetCache, localDrafts, saveDraft, deleteDraft, showToast } = useAppContext();
+    const { config, localDrafts, saveDraft, deleteDraft, showToast } = useAppContext();
     const theme = useTheme();
     const router = useRouter();
-    const { notice } = useLocalSearchParams();
+    const navigation = useNavigation<any>();
 
     const [mode, setMode] = useState<'posts' | 'drafts' | 'assets'>('posts');
-    const selectedIndex = ['posts', 'drafts', 'assets'].indexOf(mode);
+    // Drives the slide on the UI thread; set synchronously on tap.
+    const tabIndex = useSharedValue(0);
 
     const segmentedButtons = useMemo(() => [
         { value: 'posts', label: 'Posts', icon: 'file-document-outline' },
@@ -533,17 +300,36 @@ export default function Files() {
     ], []);
 
     const repoPath = config.repo;
+    const insets = useSafeAreaInsets();
     const repoConfig = repoPath ? config.repoConfigs[repoPath] : null;
+    const siteTitle = repoConfig?.siteUrl?.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || repoPath?.split('/')[1] || 'Dashboard';
 
     const [currentDir, setCurrentDir] = useState(''); // relative path within contentDir
-    const [files, setFiles] = useState<any[]>(repoPath ? (repoCache[repoPath] || []) : []);
-    const [assets, setAssets] = useState<any[]>(repoPath ? (assetCache[repoPath] || []) : []);
-    const [isLoading, setIsLoading] = useState(false);
+    const [dirMotion, setDirMotion] = useState<'in' | 'out' | null>(null);
+    const { backToSites } = useAppNavigation();
+    // Everything below is derived from the local repo store: no spinners for data we already have.
+    const snap = useRepo(repoPath);
+    const contentPath = repoConfig ? (currentDir ? `${repoConfig.contentDir}/${currentDir}` : repoConfig.contentDir).replace(/\/+/g, '/') : '';
+    const assetsPath = repoConfig
+        ? [repoConfig.useStaticFolder !== false ? (repoConfig.staticDir?.replace(/^\/+|\/+$/g, '') || '') : '', repoConfig.assetsDir?.replace(/^\/+|\/+$/g, '') || ''].filter(Boolean).join('/')
+        : '';
+    const files = useMemo(() => (snap && repoConfig ? listDir(snap, contentPath) : []), [snap, contentPath, repoConfig]);
+    const assets = useMemo(() => (snap && repoConfig ? listDir(snap, assetsPath).filter(i => !i._isDir) : []), [snap, assetsPath, repoConfig]);
+    const isLoading = !snap?.hasData && (snap?.syncing ?? true);
     const [githubToken, setGithubToken] = useState<string | null>(null);
-    const [error, setError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState('');
-    const [hasLoadedPosts, setHasLoadedPosts] = useState(false);
-    const [hasLoadedAssets, setHasLoadedAssets] = useState(false);
+    const switchTab = useCallback((val: 'posts' | 'drafts' | 'assets') => {
+        tabIndex.set(['posts', 'drafts', 'assets'].indexOf(val));
+        Haptics.selectionAsync();
+        // Re-rendering three lists is the slow part: let it trail the animation.
+        startTransition(() => {
+            setMode(val);
+            setSearchQuery('');
+            setCurrentDir('');
+        });
+    }, [tabIndex]);
+    const hasLoadedPosts = !!snap?.hasData || !!snap?.syncedAt;
+    const hasLoadedAssets = hasLoadedPosts;
 
     const [isNewFileVisible, setIsNewFileVisible] = useState(false);
     const [isNewDraftVisible, setIsNewDraftVisible] = useState(false);
@@ -558,8 +344,6 @@ export default function Files() {
     const [pickedFilename, setPickedFilename] = useState('');
     const [pickedAssetExtension, setPickedAssetExtension] = useState('');
     const [pickedAssetSize, setPickedAssetSize] = useState<number | undefined>();
-    const [isUploading, setIsUploading] = useState(false);
-    const [pendingImage, setPendingImage] = useState<any>(null); // Keep for some logic if needed
 
     const [isPublishDialogVisible, setIsPublishDialogVisible] = useState(false);
     const [selectedDraft, setSelectedDraft] = useState<Draft | null>(null);
@@ -569,60 +353,33 @@ export default function Files() {
     const [isRenameAssetVisible, setIsRenameAssetVisible] = useState(false);
     const [selectedAsset, setSelectedAsset] = useState<any>(null);
     const [isRefreshing, setIsRefreshing] = useState(false);
-    const [tombstones, setTombstones] = useState<Set<string>>(new Set());
-    const activePathRef = useRef<string | null>(null);
-    const activeAssetPathRef = useRef<string | null>(null);
 
     useEffect(() => {
-        SecureStore.getItemAsync('github_access_token').then(setGithubToken);
-    }, []);
+        getToken().then(setGithubToken);
+        // Rendered from cache; reveal once the launch transition has settled (fallback timer).
+        const hide = () => ExpoSplashScreen.hideAsync();
+        const unsub = navigation.addListener('transitionEnd', hide);
+        const timer = setTimeout(hide, 450);
+        return () => { unsub(); clearTimeout(timer); };
+    }, [navigation]);
 
-    const fetchRecursive = async (path: string, token: string | null): Promise<any[]> => {
-        try {
-            const res = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${path}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            let all: any[] = [];
-            for (const item of res.data) {
-                all.push(item);
-                if (item.type === 'dir') {
-                    const sub = await fetchRecursive(item.path, token);
-                    all = all.concat(sub);
-                }
-            }
-            return all;
-        } catch (e) {
-            console.error('[Files] Recursive fetch failed', e);
-            return [];
-        }
-    };
-
+    // If the folder we're in disappears (deleted/renamed), step up to the nearest one that exists.
     useEffect(() => {
-        if (notice === 'no_changes') {
-            // Clear the notice param by replacing the current route without it
-            router.replace('/files');
-        }
-    }, [notice, router]);
-
-    // Sync assets from cache (e.g. from Editor updates)
-    useEffect(() => {
-        if (repoPath && assetCache[repoPath]) {
-            setAssets(assetCache[repoPath]);
-        }
-    }, [assetCache, repoPath]);
+        if (!snap || !repoConfig || !currentDir || dirExists(snap, contentPath)) return;
+        setCurrentDir(currentDir.includes('/') ? currentDir.substring(0, currentDir.lastIndexOf('/')) : '');
+    }, [snap, repoConfig, currentDir, contentPath]);
 
     useEffect(() => {
         const onBackPress = () => {
             // If we are inside a subdirectory in posts mode, navigate up
             if (mode === 'posts' && currentDir) {
-                setFiles([]); // Clear immediately
-                setIsLoading(true);
-                const parentDir = currentDir.includes('/') ? currentDir.substring(0, currentDir.lastIndexOf('/')) : '';
-                setCurrentDir(parentDir);
+                setDirMotion('out');
+                setCurrentDir(currentDir.includes('/') ? currentDir.substring(0, currentDir.lastIndexOf('/')) : '');
                 return true;
             }
-            // Prevent going back to repo list. Minimize app or do nothing.
-            BackHandler.exitApp();
+            // The site chooser is home: back pops to it.
+            if (router.canGoBack()) router.back();
+            else router.replace('/');
             return true;
         };
 
@@ -630,190 +387,42 @@ export default function Files() {
         return () => subscription.remove();
     }, [mode, currentDir]);
 
-    const fetchFiles = useCallback(async (isManualRefresh = false) => {
+    const syncNow = useCallback(async (force = false) => {
         if (!repoPath || !repoConfig) return;
-
-        // Build the full path: contentDir + currentDir
-        const requestedPath = currentDir
-            ? `${repoConfig.contentDir}/${currentDir}`.replace(/\/+/g, '/')
-            : repoConfig.contentDir;
-
-        activePathRef.current = requestedPath;
-
-        if (isManualRefresh) {
-            setIsRefreshing(true);
-            setTombstones(new Set());
-            // Clear all local autosaves related to this repo to force fresh fetch
-            const allKeys = await AsyncStorage.getAllKeys();
-            const repoAutosaves = allKeys.filter((k: string) => k.startsWith('flux_draft_') && k.includes(encodeURIComponent(repoConfig.contentDir)));
-            if (repoAutosaves.length > 0) await AsyncStorage.multiRemove(repoAutosaves);
-        } else {
-            setIsLoading(true);
-        }
+        if (force) setIsRefreshing(true);
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const filesResponse = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${requestedPath}`, {
-                headers: {
-                    Authorization: `token ${token}`,
-                    'Cache-Control': 'no-cache'
-                }
-            });
-
-            // If path has changed since request started, ignore result
-            if (activePathRef.current !== requestedPath) return;
-
-            if (Array.isArray(filesResponse.data)) {
-                // Get directories
-                const dirs = filesResponse.data.filter((f: any) => f.type === 'dir').map((d: any) => ({ ...d, _isDir: true }));
-                // Get all files (including hidden and non-markdown)
-                let allFiles = filesResponse.data.filter((f: any) => f.type === 'file');
-
-                // Fetch commit dates in parallel to show "last modified"
-                allFiles = await Promise.all(allFiles.map(async (file: any) => {
-                    try {
-                        const commitRes = await axios.get(`https://api.github.com/repos/${repoPath}/commits?path=${encodeURIComponent(file.path)}&per_page=1`, {
-                            headers: { Authorization: `token ${token}` }
-                        });
-                        if (commitRes.data && commitRes.data.length > 0) {
-                            return { ...file, lastModified: commitRes.data[0].commit.committer.date };
-                        }
-                    } catch (e) {
-                        console.error(`[Files] Failed to fetch commit for ${file.name}`, e);
-                    }
-                    return file;
-                }));
-
-                // Combine: dirs first, then files
-                const combined = [...dirs, ...allFiles];
-                setFiles(combined);
-                await setRepoFileCache(repoPath, combined);
-            }
-        } catch (e: any) {
-            if (e.response?.status === 404) {
-                setFiles([]);
-                await setRepoFileCache(repoPath, []);
-            } else {
-                console.error('[Files] Fetch failed', e);
-            }
+            await refresh(repoPath, { force, contentDir: repoConfig.contentDir });
         } finally {
-            setIsLoading(false);
-            setIsRefreshing(false);
-            setHasLoadedPosts(true);
-            ExpoSplashScreen.hideAsync();
+            if (force) setIsRefreshing(false);
         }
-    }, [repoPath, repoConfig, setRepoFileCache, currentDir]);
+    }, [repoPath, repoConfig]);
 
-    const fetchAssets = useCallback(async (isManualRefresh = false) => {
-        if (!repoPath || !repoConfig) return;
-
-        const cleanStatic = repoConfig.useStaticFolder !== false ? (repoConfig.staticDir?.replace(/^\/+|\/+$/g, '') || '') : '';
-        const cleanAssets = repoConfig.assetsDir?.replace(/^\/+|\/+$/g, '') || '';
-        const requestedPath = [cleanStatic, cleanAssets].filter(Boolean).join('/');
-
-        activeAssetPathRef.current = requestedPath;
-
-        if (isManualRefresh) {
-            setIsRefreshing(true);
-            setTombstones(new Set());
-        } else {
-            setIsLoading(true);
-        }
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const response = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${requestedPath}`, {
-                headers: {
-                    Authorization: `token ${token}`,
-                    'Cache-Control': 'no-cache'
-                }
-            });
-
-            if (activeAssetPathRef.current !== requestedPath) return;
-
-            if (Array.isArray(response.data)) {
-                const allFiles = response.data.filter((f: any) => f.type === 'file');
-                setAssets(allFiles);
-                await setRepoAssetCache(repoPath, allFiles);
-            }
-        } catch (e: any) {
-            if (e.response?.status === 404) {
-                setAssets([]);
-                await setRepoAssetCache(repoPath, []);
-            } else {
-                console.error('[Assets] Fetch failed', e);
-            }
-        } finally {
-            setIsLoading(false);
-            setIsRefreshing(false);
-            setHasLoadedAssets(true);
-            ExpoSplashScreen.hideAsync();
-        }
-    }, [repoPath, repoConfig?.useStaticFolder, repoConfig?.staticDir, repoConfig?.assetsDir, setRepoAssetCache]);
-
-    useEffect(() => {
-        if (repoPath) {
-            if (mode === 'posts') fetchFiles();
-            else if (mode === 'assets') fetchAssets();
-        }
-    }, [repoPath, mode, fetchFiles, fetchAssets, currentDir]);
-
-    // Refresh on focus to ensure newly published posts show up immediately
+    // Revalidate in the background whenever the screen is shown (throttled inside the store).
     useFocusEffect(
         useCallback(() => {
-            if (repoPath) {
-                if (mode === 'posts') fetchFiles();
-                else if (mode === 'assets') fetchAssets();
-            }
-        }, [repoPath, mode, fetchFiles, fetchAssets])
+            syncNow();
+        }, [syncNow])
     );
 
     const handlePublishDraft = useCallback(async (commitMsg: string) => {
         if (!selectedDraft || !repoPath || !repoConfig) return;
         setIsPublishDialogVisible(false);
-        setIsLoading(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            if (!token) throw new Error('Not authenticated');
+        // Use drafting title normalized as filename
+        const normalized = selectedDraft.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        const extFilename = `${normalized}.md`;
+        // Publish to draft's saved directory, fallback to current context, or root
+        const draftDir = selectedDraft.dirPath !== undefined
+            ? `${repoConfig.contentDir}/${selectedDraft.dirPath}`.replace(/\/+/g, '/').replace(/\/$/, '')
+            : (currentDir ? `${repoConfig.contentDir}/${currentDir}` : repoConfig.contentDir).replace(/\/+/g, '/');
+        const cleanPostPath = `${draftDir}/${extFilename}`.replace(/^\/+/, '').replace(/\/+/g, '/');
 
-            // Use drafting title normalized as filename
-            const normalized = selectedDraft.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-            const extFilename = `${normalized}.md`;
-            // Publish to draft's saved directory, fallback to current context, or root
-            const draftDir = selectedDraft.dirPath !== undefined
-                ? `${repoConfig.contentDir}/${selectedDraft.dirPath}`.replace(/\/+/g, '/').replace(/\/$/, '')
-                : (currentDir ? `${repoConfig.contentDir}/${currentDir}` : repoConfig.contentDir).replace(/\/+/g, '/');
-
-            const cleanPostPath = `${draftDir}/${extFilename}`.replace(/^\/+/, '').replace(/\/+/g, '/');
-
-            // Check if file exists to get SHA (prevent "sha wasn't supplied" error)
-            let currentSha = undefined;
-            try {
-                const checkRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${cleanPostPath}`, {
-                    headers: { Authorization: `token ${token}`, 'Cache-Control': 'no-cache' }
-                });
-                currentSha = checkRes.data.sha;
-            } catch (e: any) {
-                if (e.response?.status !== 404) throw e;
-            }
-
-            // Simple publish for draft content
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${cleanPostPath}`, {
-                message: commitMsg,
-                content: Buffer.from(selectedDraft.content).toString('base64'),
-                sha: currentSha
-            }, {
-                headers: { Authorization: `token ${token}` }
-            });
-
-            await deleteDraft(selectedDraft.id);
-            showToast('Post published successfully', 'success');
-        } catch (e: any) {
-            console.error('[Files] Publish failed', e);
-            showToast(`Publish failed: ${e.message}`, 'error');
-        } finally {
-            setIsLoading(false);
-            setSelectedDraft(null);
-        }
-    }, [selectedDraft, repoPath, repoConfig, deleteDraft, fetchFiles, currentDir, showToast]);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await putText(repoPath, cleanPostPath, selectedDraft.content, commitMsg, `Published ${extFilename}`);
+        deleteDraft(selectedDraft.id);
+        setSelectedDraft(null);
+        switchTab('posts');
+        showToast('Publishing…', 'info');
+    }, [selectedDraft, repoPath, repoConfig, deleteDraft, currentDir, showToast, switchTab]);
 
     const handleAction = useCallback(() => {
         if (mode === 'posts') setIsNewFileVisible(true);
@@ -856,71 +465,25 @@ export default function Files() {
         router.push(`/editor/${encodeURIComponent(path)}?new=true&title=${encodeURIComponent(name)}`);
     }, [repoConfig, router, currentDir]);
 
-    const handleDeleteFile = useCallback(async () => {
+    const handleDeleteFile = useCallback(() => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         if (!selectedFile || !repoPath) return;
-        setIsLoading(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-
-            if (selectedFile._isDir) {
-                const allItems = await fetchRecursive(selectedFile.path, token);
-                const filesToDelete = allItems.filter(item => item.type === 'file');
-
-                for (const file of filesToDelete) {
-                    await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${file.path}`, {
-                        headers: { Authorization: `token ${token}` },
-                        data: { message: `fix!(content): deleted ${file.path} (recursive)`, sha: file.sha }
-                    });
-                }
-            } else {
-                await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${selectedFile.path}`, {
-                    headers: { Authorization: `token ${token}` },
-                    data: { message: `fix!(content): deleted ${selectedFile.name}`, sha: selectedFile.sha }
-                });
-            }
-
-            setTombstones((prev: Set<string>) => new Set(prev).add(selectedFile.path));
-            const updated = files.filter(f => f.path !== selectedFile.path);
-            setFiles(updated);
-            await setRepoFileCache(repoPath, updated);
-            showToast(`${selectedFile.name} deleted`, 'success');
-
-            // Auto-remove empty parent directory (only for files)
-            if (!selectedFile._isDir) {
-                const parentDir = selectedFile.path.substring(0, selectedFile.path.lastIndexOf('/'));
-                if (parentDir) {
-                    try {
-                        const parentRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${parentDir}`, {
-                            headers: { Authorization: `token ${token}`, 'Cache-Control': 'no-cache' }
-                        });
-                        if (parentRes.status === 200 && Array.isArray(parentRes.data) && parentRes.data.length === 0) {
-                            const checkPath = parentDir.split('/');
-                            checkPath.pop();
-                            setCurrentDir(checkPath.join('/'));
-                        } else if (Array.isArray(parentRes.data) && parentRes.data.length === 1 && parentRes.data[0].name === '.gitkeep') {
-                            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${parentRes.data[0].path}`, {
-                                headers: { Authorization: `token ${token}` },
-                                data: { message: `fix!(content): removed empty directory ${parentDir}`, sha: parentRes.data[0].sha }
-                            });
-                            // Remove the directory from the file list if we're viewing its parent
-                            const dirName = parentDir.split('/').pop();
-                            setFiles(prev => prev.filter(f => f.name !== dirName));
-                        }
-                    } catch (e) {
-                        // Ignore parent dir cleanup errors
-                    }
+        if (selectedFile._isDir) {
+            removeDir(repoPath, selectedFile.path, `fix!(content): deleted ${selectedFile.path} (recursive)`, `Deleted ${selectedFile.name}`);
+        } else {
+            removeFile(repoPath, selectedFile.path, `fix!(content): deleted ${selectedFile.name}`, `Deleted ${selectedFile.name}`);
+            // If only a .gitkeep is left in the folder, remove it too so the folder disappears.
+            const parentDir = selectedFile.path.substring(0, selectedFile.path.lastIndexOf('/'));
+            if (parentDir && snap) {
+                const rest = listDir(snap, parentDir).filter(f => f.path !== selectedFile.path);
+                if (rest.length === 1 && rest[0].name === '.gitkeep') {
+                    removeFile(repoPath, rest[0].path, `fix!(content): removed empty directory ${parentDir}`);
                 }
             }
-        } catch (e: any) {
-            console.error('[Files] Delete failed', e);
-            showToast(`Delete failed: ${e.message}`, 'error');
-        } finally {
-            setIsLoading(false);
-            setIsDeleteVisible(false);
-            setSelectedFile(null);
         }
-    }, [selectedFile, repoPath, files, setRepoFileCache, showToast, fetchRecursive]);
+        setIsDeleteVisible(false);
+        setSelectedFile(null);
+    }, [selectedFile, repoPath, snap]);
 
     const handleRenameDraft = async (newTitle: string) => {
         if (!selectedDraft || !newTitle) return;
@@ -934,197 +497,54 @@ export default function Files() {
         showToast(`Renamed draft to ${newTitle}`, 'success');
     };
 
-    const handleRenameDir = useCallback(async (newName: string) => {
+    const handleRenameDir = useCallback((newName: string) => {
         if (!selectedFile || !newName || !repoPath || !repoConfig) return;
-        if (newName === selectedFile.name) {
-            setIsRenameVisible(false);
-            return;
-        }
-
-        const oldFile = { ...selectedFile };
-        const previousFiles = [...files];
-        const oldDirPath = oldFile.path.replace(/^\/+|\/+$/g, '');
-        const parentPath = oldDirPath.includes('/') ? oldDirPath.substring(0, oldDirPath.lastIndexOf('/')) : '';
-        const newDirPath = parentPath ? `${parentPath}/${newName}`.replace(/\/+/g, '/') : newName;
-
-        // Optimistically update UI
-        const optimisticFiles = files.map(f => (f.path === oldFile.path) ? { ...f, name: newName, path: newDirPath } : f);
-        setFiles(optimisticFiles);
         setIsRenameVisible(false);
-
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            // 1. Get Repo info for default branch
-            const repoRes = await axios.get(`https://api.github.com/repos/${repoPath}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            const branch = repoRes.data.default_branch;
-
-            // 2. Get HEAD commit
-            const branchRes = await axios.get(`https://api.github.com/repos/${repoPath}/branches/${branch}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            const parentCommitSha = branchRes.data.commit.sha;
-            const rootTreeSha = branchRes.data.commit.commit.tree.sha;
-
-            // 3. Create a new tree based on the head commit's tree
-            const createTreeRes = await axios.post(`https://api.github.com/repos/${repoPath}/git/trees`, {
-                base_tree: rootTreeSha,
-                tree: [
-                    {
-                        path: oldDirPath,
-                        mode: '040000',
-                        type: 'tree',
-                        sha: null // Deletes the old directory tree
-                    },
-                    {
-                        path: newDirPath,
-                        mode: '040000',
-                        type: 'tree',
-                        sha: oldFile.sha // Re-links the same directory tree at the new path
-                    }
-                ]
-            }, { headers: { Authorization: `token ${token}` } });
-
-            // 4. Create commit
-            const createCommitRes = await axios.post(`https://api.github.com/repos/${repoPath}/git/commits`, {
-                message: `fix!(content): renamed directory ${oldFile.name} to ${newName}`,
-                tree: createTreeRes.data.sha,
-                parents: [parentCommitSha]
-            }, { headers: { Authorization: `token ${token}` } });
-
-            // 5. Update ref
-            await axios.patch(`https://api.github.com/repos/${repoPath}/git/refs/heads/${branch}`, {
-                sha: createCommitRes.data.sha
-            }, { headers: { Authorization: `token ${token}` } });
-
-            await setRepoFileCache(repoPath, optimisticFiles);
-            showToast(`Renamed directory to ${newName}`, 'success');
-        } catch (e: any) {
-            console.error('[Files] Rename dir failed', e.response?.data || e.message);
-            // Revert on failure
-            setFiles(previousFiles);
-            showToast(`Rename failed: ${e.response?.data?.message || e.message}`, 'error');
-        } finally {
-            setSelectedFile(null);
+        if (newName !== selectedFile.name) {
+            const oldDirPath = selectedFile.path.replace(/^\/+|\/+$/g, '');
+            const parentPath = oldDirPath.includes('/') ? oldDirPath.substring(0, oldDirPath.lastIndexOf('/')) : '';
+            const newDirPath = parentPath ? `${parentPath}/${newName}`.replace(/\/+/g, '/') : newName;
+            moveDir(repoPath, oldDirPath, newDirPath, `fix!(content): renamed directory ${selectedFile.name} to ${newName}`, `Renamed to ${newName}`);
         }
-    }, [selectedFile, repoPath, repoConfig, files, setRepoFileCache, showToast]);
+        setSelectedFile(null);
+    }, [selectedFile, repoPath, repoConfig]);
 
-    const handleRenameFile = useCallback(async (newName: string) => {
+    const handleRenameFile = useCallback((newName: string) => {
         if (!selectedFile || !newName || !repoPath || !repoConfig) return;
-
-        if (selectedFile._isDir) {
-            return handleRenameDir(newName);
-        }
+        if (selectedFile._isDir) return handleRenameDir(newName);
 
         // Preserve the original extension if the user doesn't provide one
         const originalExt = selectedFile.name.includes('.') ? selectedFile.name.substring(selectedFile.name.lastIndexOf('.')) : '';
         const cleanName = newName.includes('.') ? newName : `${newName}${originalExt}`;
-        if (cleanName === selectedFile.name) {
-            setIsRenameVisible(false);
-            return;
-        }
-
-        const oldFile = { ...selectedFile };
-        const previousFiles = [...files];
-        const parentDir = oldFile.path.includes('/') ? oldFile.path.substring(0, oldFile.path.lastIndexOf('/')) : '';
-        const newPath = parentDir ? `${parentDir}/${cleanName}`.replace(/\/+/g, '/') : cleanName;
-
-        // Optimistically update UI
-        const optimisticFiles = files.map(f => f.sha === oldFile.sha ? { ...f, name: cleanName, path: newPath } : f);
-        setFiles(optimisticFiles);
         setIsRenameVisible(false);
-
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const response = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${oldFile.path}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newPath}`, {
-                message: `fix!(content): renamed ${oldFile.name} to ${cleanName}`,
-                content: response.data.content,
-            }, { headers: { Authorization: `token ${token}` } });
-
-            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${oldFile.path}`, {
-                headers: { Authorization: `token ${token}` },
-                data: { message: `fix!(content): deleted old file after rename`, sha: oldFile.sha }
-            });
-
-            await setRepoFileCache(repoPath, optimisticFiles);
-            showToast(`Renamed to ${cleanName}`, 'success');
-        } catch (e: any) {
-            console.error('[Files] Rename file failed', e);
-            // Revert on failure
-            setFiles(previousFiles);
-            showToast(`Rename failed: ${e.message}`, 'error');
-        } finally {
-            setSelectedFile(null);
+        if (cleanName !== selectedFile.name) {
+            const parentDir = selectedFile.path.includes('/') ? selectedFile.path.substring(0, selectedFile.path.lastIndexOf('/')) : '';
+            const newPath = parentDir ? `${parentDir}/${cleanName}`.replace(/\/+/g, '/') : cleanName;
+            moveFile(repoPath, selectedFile.path, newPath, `fix!(content): renamed ${selectedFile.name} to ${cleanName}`, `Renamed to ${cleanName}`);
         }
-    }, [selectedFile, repoPath, repoConfig, files, setRepoFileCache, handleRenameDir, showToast]);
+        setSelectedFile(null);
+    }, [selectedFile, repoPath, repoConfig, handleRenameDir]);
 
-    const handleDeleteAsset = useCallback(async () => {
+    const handleDeleteAsset = useCallback(() => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        if (!selectedAsset || !repoPath) return;
-        setIsLoading(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${selectedAsset.path}`, {
-                headers: { Authorization: `token ${token}` },
-                data: { message: `fix!(assets): deleted ${selectedAsset.name}`, sha: selectedAsset.sha }
-            });
-            setTombstones((prev: Set<string>) => new Set(prev).add(selectedAsset.path));
-            const updated = assets.filter(f => f.path !== selectedAsset.path);
-            setAssets(updated);
-            await setRepoAssetCache(repoPath, updated);
-            showToast(`${selectedAsset.name} deleted`, 'success');
-        } catch (e: any) {
-            showToast(`Delete failed: ${e.message}`, 'error');
-        } finally {
-            setIsLoading(false);
-            setIsDeleteVisible(false);
-            setSelectedAsset(null);
+        if (selectedAsset && repoPath) {
+            removeFile(repoPath, selectedAsset.path, `fix!(assets): deleted ${selectedAsset.name}`, `Deleted ${selectedAsset.name}`);
         }
-    }, [selectedAsset, repoPath, assets, setRepoAssetCache, showToast]);
+        setIsDeleteVisible(false);
+        setSelectedAsset(null);
+    }, [selectedAsset, repoPath]);
 
-    const handleRenameAsset = async (newName: string) => {
+    const handleRenameAsset = (newName: string) => {
         if (!selectedAsset || !newName || !repoPath || !repoConfig) return;
         const ext = selectedAsset.name.split('.').pop();
         const cleanName = newName.includes('.') ? newName : `${newName}.${ext}`;
-
-        const oldAsset = { ...selectedAsset };
-        const previousAssets = [...assets];
-        const parentDir = oldAsset.path.includes('/') ? oldAsset.path.substring(0, oldAsset.path.lastIndexOf('/')) : '';
+        const parentDir = selectedAsset.path.includes('/') ? selectedAsset.path.substring(0, selectedAsset.path.lastIndexOf('/')) : '';
         const newPath = parentDir ? `${parentDir}/${cleanName}`.replace(/\/+/g, '/') : cleanName;
-
-        // Optimistically update UI
-        const optimisticAssets = assets.map(a => a.path === oldAsset.path ? { ...a, name: cleanName, path: newPath } : a);
-        setAssets(optimisticAssets);
         setIsRenameVisible(false);
-
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const contentRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${oldAsset.path}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newPath}`, {
-                message: `fix!(assets): renamed ${oldAsset.name}`,
-                content: contentRes.data.content,
-            }, { headers: { Authorization: `token ${token}` } });
-            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${oldAsset.path}`, {
-                headers: { Authorization: `token ${token}` },
-                data: { message: `fix!(assets): cleaned up after rename`, sha: oldAsset.sha }
-            });
-            await setRepoAssetCache(repoPath, optimisticAssets);
-            showToast(`Renamed to ${cleanName}`, 'success');
-        } catch (e: any) {
-            console.error('[Files] Rename asset failed', e);
-            // Revert on failure
-            setAssets(previousAssets);
-            showToast(`Rename failed: ${e.message}`, 'error');
-        } finally {
-            setSelectedAsset(null);
+        if (newPath !== selectedAsset.path) {
+            moveFile(repoPath, selectedAsset.path, newPath, `fix!(assets): renamed ${selectedAsset.name}`, `Renamed to ${cleanName}`);
         }
+        setSelectedAsset(null);
     };
 
     const handlePickAsset = async (type: 'image' | 'video' | 'file') => {
@@ -1182,125 +602,148 @@ export default function Files() {
         }
     };
 
-    const confirmAssetUpload = useCallback(async (name: string) => {
+    const confirmAssetUpload = useCallback((name: string) => {
         if (!lastPickedUri || !name || !repoPath || !repoConfig) return;
         setIsImageNameVisible(false);
-        setIsLoading(true);
+        const finalName = name.endsWith(`.${pickedAssetExtension}`) ? name : `${name}.${pickedAssetExtension}`;
+        const newPath = `${assetsPath}/${finalName}`.replace(/^\/+/, '').replace(/\/+/g, '/');
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const finalName = name.endsWith(`.${pickedAssetExtension}`) ? name : `${name}.${pickedAssetExtension}`;
-
-            const cleanStatic = repoConfig.useStaticFolder !== false ? (repoConfig.staticDir?.replace(/^\/+|\/+$/g, '') || '') : '';
-            const cleanAssets = repoConfig.assetsDir?.replace(/^\/+|\/+$/g, '') || '';
-            const fullAssetsPath = [cleanStatic, cleanAssets].filter(Boolean).join('/');
-            const newPath = `${fullAssetsPath}/${finalName}`.replace(/^\/+/, '').replace(/\/+/g, '/');
-
-            const base64 = await new FileSystem.File(lastPickedUri).base64();
-
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newPath}`, {
-                message: `add!(assets): uploaded asset ${finalName}`,
-                content: base64
-            }, {
-                headers: { Authorization: `token ${token}` }
-            });
-
-            showToast('Asset uploaded', 'success');
-            fetchAssets(true);
+            putFile(repoPath, newPath, lastPickedUri, `add!(assets): uploaded asset ${finalName}`, `Uploaded ${finalName}`);
         } catch (e: any) {
-            showToast(`Upload failed: ${e.message}`, 'error');
-        } finally {
-            setIsLoading(false);
-            setLastPickedUri(null);
-            setPickedFilename('');
+            showToast(`Couldn't add file: ${e.message}`, 'error');
         }
-    }, [lastPickedUri, pickedAssetType, repoPath, repoConfig, fetchAssets, showToast]);
+        setLastPickedUri(null);
+        setPickedFilename('');
+    }, [lastPickedUri, pickedAssetExtension, repoPath, repoConfig, assetsPath, showToast]);
 
-    const handleRefreshPosts = useCallback(() => fetchFiles(true), [fetchFiles]);
-    const handleRefreshAssets = useCallback(() => fetchAssets(true), [fetchAssets]);
+    const handleRefreshPosts = useCallback(() => syncNow(true), [syncNow]);
+    const handleRefreshAssets = handleRefreshPosts;
 
     const postKeyExtractor = useCallback((item: any) => item.path, []);
     const assetKeyExtractor = useCallback((item: any) => item.sha, []);
     const draftKeyExtractor = useCallback((item: any) => item.id, []);
 
-    const assetHeaders = useMemo(() => githubToken ? { Authorization: `token ${githubToken}` } : undefined, [githubToken]);
+    const assetHeaders = useMemo(() => rawHeaders(githubToken), [githubToken]);
 
     const handleDirPress = useCallback((dirName: string) => {
-        setFiles([]); // Clear immediately to avoid stale content
-        setIsLoading(true);
+        Haptics.selectionAsync();
+        setDirMotion('in');
         const newDir = currentDir ? `${currentDir}/${dirName}` : dirName;
         setCurrentDir(newDir);
     }, [currentDir]);
 
     const handleNavigateUp = useCallback(() => {
-        setFiles([]); // Clear immediately
-        setIsLoading(true);
+        setDirMotion('out');
         const parentDir = currentDir.includes('/') ? currentDir.substring(0, currentDir.lastIndexOf('/')) : '';
         setCurrentDir(parentDir);
     }, [currentDir]);
 
-    const isEditableFile = useCallback((name: string) => {
-        return /\.(md|markdown|txt|json|yaml|yml|toml|html|css|js|ts|tsx|jsx|xml|csv|ini|cfg|conf|sh|bash|zsh|py|rb|go|rs|java|kt|c|cpp|h|hpp|gitignore|env|log)$/i.test(name) || !name.includes('.');
+
+    type MenuCtx = { type: 'post' | 'draft' | 'asset' | 'dir'; item: any };
+    const menuRef = React.useRef<ItemMenuHandle<MenuCtx>>(null);
+
+    // Opening the menu touches no screen state (only the menu re-renders), so it appears instantly.
+    const openMenu = useCallback((event: GestureResponderEvent, type: MenuCtx['type'], item: any) => {
+        Haptics.selectionAsync();
+        menuRef.current?.open({ x: event.nativeEvent.pageX, y: event.nativeEvent.pageY }, { type, item });
     }, []);
 
-    const [menuVisible, setMenuVisible] = useState(false);
-    const [menuAnchor, setMenuAnchor] = useState({ x: 0, y: 0 });
-    const [menuContext, setMenuContext] = useState<{ type: 'post' | 'draft' | 'asset' | 'dir', item: any } | null>(null);
+    const menuEntries = useCallback((ctx: MenuCtx): MenuEntry[] => [
+        ...(ctx.type === 'draft' ? [{ key: 'publish', title: 'Publish', icon: 'cloud-upload-outline' }] : []),
+        { key: 'rename', title: 'Rename', icon: 'cursor-text' },
+        { key: 'delete', title: 'Delete', icon: 'delete-outline', destructive: true },
+    ], []);
 
-    const openMenu = useCallback((event: GestureResponderEvent, type: 'post' | 'draft' | 'asset' | 'dir', item: any) => {
-        const { nativeEvent } = event;
-        setMenuAnchor({ x: nativeEvent.pageX, y: nativeEvent.pageY });
-        setMenuContext({ type, item });
-        if (type === 'draft') setSelectedDraft(item);
-        else if (type === 'asset') setSelectedAsset(item);
-        else setSelectedFile(item);
-        setMenuVisible(true);
+    const onMenuSelect = useCallback((key: string, { type, item }: MenuCtx) => {
+        if (type === 'draft') {
+            setSelectedDraft(item);
+            if (key === 'publish') setIsPublishDialogVisible(true);
+            else if (key === 'rename') setIsRenameDraftVisible(true);
+            else setIsDeleteDraftVisible(true);
+        } else if (type === 'asset') {
+            setSelectedAsset(item);
+            if (key === 'rename') setIsRenameAssetVisible(true);
+            else setIsDeleteVisible(true);
+        } else {
+            setSelectedFile(item);
+            if (key === 'rename') setIsRenameVisible(true);
+            else setIsDeleteVisible(true);
+        }
     }, []);
 
-    const renderItem = ({ item }: { item: any }) => {
-        if (item._isDir) {
-            return <DirItem item={item} onPress={() => handleDirPress(item.name)} onMenuPress={(e) => openMenu(e, 'dir', item)} />;
-        }
-        // Draft items have an 'id' and 'title' but no 'name' — handle them by type
-        // since SlidingTabContainer renders all tabs simultaneously
-        if (item.id && item.title !== undefined && item.content !== undefined) {
-            return (
-                <DraftItem
-                    item={item}
-                    repoConfig={repoConfig}
-                    onMenuPress={(e) => openMenu(e, 'draft', item)}
-                    onPress={() => router.push(`/editor/draft_${item.id}`)}
-                />
-            );
-        }
-        if (item.name) {
-            if (mode === 'assets') {
-                const token = githubToken;
-                const headers = token ? { Authorization: `token ${token}` } : {};
-                return (
-                    <AssetItem
-                        item={item}
-                        headers={headers}
-                        onMenuPress={(e) => openMenu(e, 'asset', item)}
-                    />
-                );
+    // One renderer per list. (A shared renderer that switched on the current tab drew posts as
+    // asset tiles whenever the hidden Posts list re-rendered while the Assets tab was active.)
+    // Keep-style cards. Previews come from post bodies already cached on the device.
+    const bodiesVersion = useBodiesVersion();
+    const renderPostCard = ({ item }: { item: any }) => {
+        const kind = classifyFile(item.name);
+        let preview: Preview | null = { text: '' };
+        let image: { uri: string; headers?: Record<string, string> } | undefined;
+        if (kind === 'markdown' || kind === 'text') {
+            const body = peekBody(item.sha);
+            if (body === null) {
+                preview = null;
+                if (repoPath) requestBody(repoPath, item.sha);
+            } else if (kind === 'markdown') {
+                preview = previewOf(item.sha, body);
+                if (preview.image && repoPath) image = imageSource(preview.image, repoPath, snap, repoConfig, assetHeaders);
+            } else {
+                preview = { text: body.slice(0, 300) };
             }
-            const canEdit = isEditableFile(item.name);
-            return (
-                <FileItem
-                    item={item}
-                    onMenuPress={(e) => openMenu(e, 'post', item)}
-                    onPress={canEdit
-                        ? () => router.push(`/editor/${encodeURIComponent(item.path)}`)
-                        : () => { showToast(`Cannot edit binary file: ${item.name}`, 'info'); }
-                    }
-                />
-            );
+        } else if (kind === 'image') {
+            image = { uri: item.download_url, headers: item.download_url?.startsWith('https://api.github.com') ? assetHeaders : undefined };
         }
-        return null;
+        return (
+            <PostCard
+                label={item.name}
+                preview={preview}
+                image={image}
+                icon={kind === 'markdown' ? undefined : 'file-outline'}
+                meta={item.lastModified ? formatRelativeDate(item.lastModified) : undefined}
+                pending={item.isPending}
+                onMenu={(e) => openMenu(e, 'post', item)}
+                onPress={isEditable(kind)
+                    ? () => router.push(`/editor/${encodeURIComponent(item.path)}`)
+                    : () => { showToast(notEditableMessage(kind, item.name), 'info'); }
+                }
+            />
+        );
+    };
+
+    const [viewingAsset, setViewingAsset] = useState<any>(null);
+    const assetSource = (item: any) => (item.download_url
+        ? { uri: item.download_url, headers: item.download_url.startsWith('https://api.github.com') ? assetHeaders : undefined }
+        : undefined);
+    const renderAssetCard = ({ item }: { item: any }) => (
+        <AssetCard
+            name={item.name}
+            cacheKey={item.sha}
+            source={assetSource(item)}
+            size={item.size}
+            pending={item.isPending}
+            onPress={() => setViewingAsset(item)}
+            onMenu={(e) => openMenu(e, 'asset', item)}
+        />
+    );
+
+    const renderDraftCard = ({ item }: { item: any }) => {
+        const preview = previewOf(`draft:${item.id}:${item.lastModified}`, item.content || '');
+        const image = preview.image && repoPath ? imageSource(preview.image, repoPath, snap, repoConfig, assetHeaders) : undefined;
+        const slug = (item.title ? item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled') + '.md';
+        return (
+            <PostCard
+                label={slug}
+                preview={preview}
+                image={image}
+                meta={`${formatRelativeDate(item.lastModified)}${item.dirPath ? ` · ${item.dirPath}` : ''}`}
+                onMenu={(e) => openMenu(e, 'draft', item)}
+                onPress={() => router.push(`/editor/draft_${item.id}`)}
+            />
+        );
     };
 
     const filteredFiles = useMemo(() => {
-        let filtered = files.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase()) && !tombstones.has(f.path));
+        let filtered = files.filter(f => f.name.toLowerCase().includes(searchQuery.toLowerCase()));
         // Apply file visibility settings
         if (!repoConfig?.showAdvancedFiles) {
             // Only show markdown files and directories, and hide dotfiles
@@ -1321,8 +764,10 @@ export default function Files() {
         }
 
         return [...dirs, ...posts];
-    }, [files, searchQuery, tombstones, currentDir, repoConfig?.showAdvancedFiles]);
-    const filteredAssets = useMemo(() => assets.filter(a => a.name.toLowerCase().includes(searchQuery.toLowerCase()) && !tombstones.has(a.path)), [assets, searchQuery, tombstones]);
+    }, [files, searchQuery, repoConfig?.showAdvancedFiles, repoConfig?.sortBy]);
+    const postFolders = useMemo(() => filteredFiles.filter(f => f._isDir), [filteredFiles]);
+    const postCards = useMemo(() => filteredFiles.filter(f => !f._isDir), [filteredFiles]);
+    const filteredAssets = useMemo(() => assets.filter(a => a.name.toLowerCase().includes(searchQuery.toLowerCase())), [assets, searchQuery]);
     const filteredDrafts = useMemo(() => {
         const filtered = localDrafts.filter(d =>
             ((d.title ?? '').toLowerCase().includes(searchQuery.toLowerCase()) || (d.content ?? '').toLowerCase().includes(searchQuery.toLowerCase())) &&
@@ -1342,61 +787,49 @@ export default function Files() {
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <Appbar.Header elevated={false} style={{ backgroundColor: theme.colors.background }}>
-                <Appbar.Content title="Dashboard" titleStyle={{ fontWeight: 'bold' }} />
-                <Button
-                    icon="source-repository"
-                    mode="text"
-                    compact
-                    onPress={() => router.replace('/')}
-                >
-                    Repos
-                </Button>
-                <View>
-                    <Button
-                        icon="cog-outline"
-                        mode="text"
-                        compact
-                        onPress={() => router.push('/config?from=dashboard')}
-                        onLongPress={() => {
-                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-                            router.push('/advanced-files');
-                        }}
-                        style={{ marginRight: 12 }}
-                    >
-                        Settings
-                    </Button>
-                </View>
-            </Appbar.Header>
+            <TopBar
+                large
+                title={siteTitle}
+                subtitle={repoPath || undefined}
+                actions={[
+                    { icon: 'swap-horizontal', label: 'Switch site', onPress: backToSites },
+                    {
+                        icon: 'cog-outline',
+                        label: 'Site settings (hold for all files)',
+                        onPress: () => router.push('/config?from=dashboard'),
+                        onLongPress: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); router.push('/advanced-files'); },
+                    },
+                ]}
+            />
 
             <View style={styles.tabContainer}>
-                <SegmentedButtons
+                <TabSwitcher
                     value={mode}
-                    onValueChange={(val: any) => { setMode(val); setSearchQuery(''); setCurrentDir(''); }}
+                    onChange={switchTab as (v: string) => void}
                     buttons={segmentedButtons}
-                    style={{ marginHorizontal: 16, marginBottom: 8 }}
+                    style={{ marginHorizontal: 16 }}
                 />
             </View>
 
-            <View style={styles.searchContainer}>
-                <Searchbar
-                    placeholder={`Search ${mode}...`}
-                    onChangeText={setSearchQuery}
-                    value={searchQuery}
-                    style={[styles.searchbar, { backgroundColor: theme.colors.surfaceVariant }]}
-                    inputStyle={styles.searchbarInput}
-                    elevation={0}
-                />
-            </View>
+            <SearchField value={searchQuery} onChangeText={setSearchQuery} placeholder={`Search ${mode}`} />
 
             <View style={styles.content}>
-                <SlidingTabContainer selectedIndex={selectedIndex}>
-                    {/* Posts Tab */}
-                    <View style={{ flex: 1 }}>
-                        <FlatList
-                            data={filteredFiles}
+                <SlidingTabContainer index={tabIndex} selectedIndex={['posts', 'drafts', 'assets'].indexOf(mode)}>
+                    {/* Posts Tab. Re-keyed per folder: entering a folder eases the list in from
+                        the right, going up eases it in from the left. */}
+                    <Animated.View
+                        key={contentPath}
+                        style={{ flex: 1 }}
+                        entering={dirMotion === 'in' ? FadeInRight.duration(220).easing(Easing.out(Easing.cubic)) : dirMotion === 'out' ? FadeInLeft.duration(220).easing(Easing.out(Easing.cubic)) : undefined}
+                    >
+                        <FlashList
+                            masonry
+                            numColumns={2}
+                            data={postCards}
+                            extraData={bodiesVersion}
                             keyExtractor={postKeyExtractor}
-                            contentContainerStyle={styles.draftList}
+                            renderItem={renderPostCard}
+                            contentContainerStyle={styles.cardGrid}
                             refreshControl={
                                 <RefreshControl
                                     refreshing={isRefreshing && mode === 'posts'}
@@ -1405,16 +838,17 @@ export default function Files() {
                                     progressBackgroundColor={theme.colors.surface}
                                 />
                             }
-                            renderItem={renderItem}
-                            ListFooterComponent={
-                                (isLoading && filteredFiles.length > 0) ? (
-                                    <ListingSkeleton />
-                                ) : null
-                            }
+                            ListHeaderComponent={postFolders.length ? (
+                                <View style={styles.folderRow}>
+                                    {postFolders.map(d => (
+                                        <FolderChip key={d.path} name={d.name} onPress={() => handleDirPress(d.name)} onMenu={(e) => openMenu(e, 'dir', d)} />
+                                    ))}
+                                </View>
+                            ) : null}
                             ListEmptyComponent={
                                 isLoading ? (
-                                    <ListingSkeleton />
-                                ) : (hasLoadedPosts ? (
+                                    <CardGridSkeleton />
+                                ) : (hasLoadedPosts && postFolders.length === 0 ? (
                                     <View style={styles.emptyState}>
                                         <Avatar.Icon size={64} icon="file-search-outline" style={{ backgroundColor: 'transparent' }} color={theme.colors.outline} />
                                         <Text variant="bodyLarge" style={{ color: theme.colors.outline, marginTop: 16 }}>No posts found.</Text>
@@ -1422,25 +856,30 @@ export default function Files() {
                                 ) : null)
                             }
                         />
-                    </View>
+                    </Animated.View>
 
                     {/* Drafts Tab */}
                     <View style={{ flex: 1 }}>
-                        <FlatList
+                        <FlashList
+                            masonry
+                            numColumns={2}
                             data={filteredDrafts}
                             keyExtractor={draftKeyExtractor}
-                            contentContainerStyle={styles.draftList}
-                            renderItem={renderItem}
+                            renderItem={renderDraftCard}
+                            contentContainerStyle={styles.cardGrid}
                             ListEmptyComponent={<View style={styles.emptyState}><Avatar.Icon size={64} icon="pencil-outline" style={{ backgroundColor: 'transparent' }} color={theme.colors.outline} /><Text variant="bodyLarge" style={{ color: theme.colors.outline, marginTop: 16 }}>No drafts yet.</Text></View>}
                         />
                     </View>
 
                     {/* Assets Tab */}
                     <View style={{ flex: 1 }}>
-                        <FlatList
+                        <FlashList
+                            masonry
+                            numColumns={2}
                             data={filteredAssets}
                             keyExtractor={assetKeyExtractor}
-                            contentContainerStyle={styles.assetList}
+                            renderItem={renderAssetCard}
+                            contentContainerStyle={styles.cardGrid}
                             refreshControl={
                                 <RefreshControl
                                     refreshing={isRefreshing && mode === 'assets'}
@@ -1449,45 +888,15 @@ export default function Files() {
                                     progressBackgroundColor={theme.colors.surface}
                                 />
                             }
-                            renderItem={null}
-                            ListHeaderComponent={
-                                filteredAssets.length > 0 ? (
-                                    <View style={styles.assetRow}>
-                                        <View style={styles.assetColumn}>
-                                            {filteredAssets.filter((_, i) => i % 2 === 0).map(item => (
-                                                <AssetItem
-                                                    key={item.path}
-                                                    item={item}
-                                                    headers={githubToken ? { Authorization: `token ${githubToken}` } : {}}
-                                                    onMenuPress={(e) => openMenu(e, 'asset', item)}
-                                                />
-                                            ))}
-                                            {isLoading && [1, 2, 3].map(i => <SkeletonItem key={`sk1-${i}`} isGrid />)}
-                                        </View>
-                                        <View style={styles.assetColumn}>
-                                            {filteredAssets.filter((_, i) => i % 2 !== 0).map(item => (
-                                                <AssetItem
-                                                    key={item.path}
-                                                    item={item}
-                                                    headers={githubToken ? { Authorization: `token ${githubToken}` } : {}}
-                                                    onMenuPress={(e) => openMenu(e, 'asset', item)}
-                                                />
-                                            ))}
-                                            {isLoading && (filteredAssets.length % 2 !== 0 ? [1, 2, 3, 4] : [1, 2, 3]).map(i => <SkeletonItem key={`sk2-${i}`} isGrid />)}
-                                        </View>
-                                    </View>
-                                ) : null
-                            }
-                            ListFooterComponent={null}
                             ListEmptyComponent={
                                 isLoading ? (
-                                    <ListingSkeleton isGrid />
+                                    <AssetGridSkeleton />
                                 ) : (hasLoadedAssets ? (
                                     <View style={styles.emptyState}>
                                         <Avatar.Icon size={64} icon="image-off-outline" style={{ backgroundColor: 'transparent' }} color={theme.colors.outline} />
                                         <Text variant="bodyLarge" style={{ color: theme.colors.outline, marginTop: 16 }}>No assets found.</Text>
                                     </View>
-                                ) : null)
+                                ) : undefined)
                             }
                         />
                     </View>
@@ -1495,59 +904,11 @@ export default function Files() {
             </View>
 
             <Portal>
-                <Menu
-                    visible={menuVisible}
-                    onDismiss={() => setMenuVisible(false)}
-                    anchor={menuAnchor}
-                >
-                    {menuContext?.type === 'draft' && (
-                        <Menu.Item
-                            onPress={() => {
-                                setMenuVisible(false);
-                                setSelectedDraft(menuContext.item);
-                                setIsPublishDialogVisible(true);
-                            }}
-                            title="Publish"
-                            leadingIcon="cloud-upload-outline"
-                        />
-                    )}
-                    <Menu.Item
-                        onPress={() => {
-                            setMenuVisible(false);
-                            if (menuContext?.type === 'draft') {
-                                setSelectedDraft(menuContext.item);
-                                setIsRenameDraftVisible(true);
-                            } else if (menuContext?.type === 'asset') {
-                                setSelectedAsset(menuContext.item);
-                                setIsRenameAssetVisible(true);
-                            } else if (menuContext?.type === 'post' || menuContext?.type === 'dir') {
-                                setSelectedFile(menuContext.item);
-                                setIsRenameVisible(true);
-                            }
-                        }}
-                        title="Rename"
-                        leadingIcon="cursor-text"
-                    />
-                    <Divider />
-                    <Menu.Item
-                        onPress={() => {
-                            setMenuVisible(false);
-                            if (menuContext?.type === 'draft') {
-                                setSelectedDraft(menuContext.item);
-                                setIsDeleteDraftVisible(true);
-                            } else if (menuContext?.type === 'asset') {
-                                setSelectedAsset(menuContext.item);
-                                setIsDeleteVisible(true);
-                            } else if (menuContext?.type === 'post' || menuContext?.type === 'dir') {
-                                setSelectedFile(menuContext.item);
-                                setIsDeleteVisible(true);
-                            }
-                        }}
-                        title="Delete"
-                        leadingIcon="delete-outline"
-                        titleStyle={{ color: theme.colors.error }}
-                    />
-                </Menu>
+                <ItemMenu ref={menuRef} entriesFor={menuEntries} onSelect={onMenuSelect} />
+                <AssetViewer
+                    asset={viewingAsset ? { name: viewingAsset.name, size: viewingAsset.size, source: assetSource(viewingAsset) } : null}
+                    onDismiss={() => setViewingAsset(null)}
+                />
 
                 <NewFileDialog
                     visible={isNewFileVisible}
@@ -1606,67 +967,34 @@ export default function Files() {
                     label="Draft Title"
                 />
 
-                <Dialog visible={isDeleteVisible} onDismiss={() => setIsDeleteVisible(false)} style={{ borderRadius: 28 }}>
-                    <Dialog.Icon icon="alert-circle-outline" color={theme.colors.error} />
-                    <Dialog.Title style={{ textAlign: 'center' }}>
-                        {menuContext?.type === 'asset' ? 'Delete Asset?' : selectedFile?._isDir ? 'Delete Directory?' : 'Delete Post?'}
-                    </Dialog.Title>
-                    <Dialog.Content>
-                        <Text style={{ textAlign: 'center' }}>
-                            Are you sure you want to delete <Text style={{ fontWeight: 'bold' }}>{mode === 'assets' ? selectedAsset?.name : selectedFile?.name}</Text>?
-                            {selectedFile?._isDir ? '\n\nWARNING: This will recursively delete ALL files inside. This action cannot be undone.' : ' This action cannot be undone.'}
+                <ConfirmDialog
+                    visible={isDeleteVisible}
+                    destructive
+                    holdToConfirm={mode !== 'assets' && !!selectedFile?._isDir}
+                    title={mode === 'assets' ? 'Delete asset?' : selectedFile?._isDir ? 'Delete folder?' : 'Delete post?'}
+                    message={
+                        <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+                            <Em>{mode === 'assets' ? selectedAsset?.name : selectedFile?.name}</Em>
+                            {mode !== 'assets' && selectedFile?._isDir ? ' and everything inside it will be deleted.' : ' will be deleted.'}
                         </Text>
-                        {selectedFile?._isDir && (
-                            <Text variant="bodySmall" style={{ textAlign: 'center', marginTop: 16, color: theme.colors.error, fontWeight: 'bold', opacity: 0.8 }}>
-                                Long-press "Delete" to confirm recursive deletion
-                            </Text>
-                        )}
-                    </Dialog.Content>
-                    <Dialog.Actions>
-                        <Button onPress={() => setIsDeleteVisible(false)}>Cancel</Button>
-                        <View>
-                            <Button
-                                onPress={() => {
-                                    if (selectedFile?._isDir) {
-                                        showToast('Long-press to confirm folder deletion', 'info');
-                                    } else {
-                                        if (mode === 'assets') handleDeleteAsset();
-                                        else handleDeleteFile();
-                                    }
-                                }}
-                                onLongPress={() => {
-                                    if (selectedFile?._isDir) {
-                                        handleDeleteFile();
-                                    }
-                                }}
-                                textColor={theme.colors.error}
-                            >
-                                Delete
-                            </Button>
-                        </View>
-                    </Dialog.Actions>
-                </Dialog>
-                <Dialog visible={isDeleteDraftVisible} onDismiss={() => setIsDeleteDraftVisible(false)} style={{ borderRadius: 28 }}>
-                    <Dialog.Icon icon="alert-circle-outline" color={theme.colors.error} />
-                    <Dialog.Title style={{ textAlign: 'center' }}>Delete Draft?</Dialog.Title>
-                    <Dialog.Content>
-                        <Text style={{ textAlign: 'center' }}>Are you sure you want to delete draft <Text style={{ fontWeight: 'bold' }}>{selectedDraft?.title}</Text>? This action cannot be undone.</Text>
-                    </Dialog.Content>
-                    <Dialog.Actions>
-                        <Button onPress={() => setIsDeleteDraftVisible(false)}>Cancel</Button>
-                        <Button
-                            onPress={async () => {
-                                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                                if (selectedDraft) await deleteDraft(selectedDraft.id);
-                                setIsDeleteDraftVisible(false);
-                                setSelectedDraft(null);
-                            }}
-                            textColor={theme.colors.error}
-                        >
-                            Delete
-                        </Button>
-                    </Dialog.Actions>
-                </Dialog>
+                    }
+                    confirmLabel="Delete"
+                    onDismiss={() => setIsDeleteVisible(false)}
+                    onConfirm={() => (mode === 'assets' ? handleDeleteAsset() : handleDeleteFile())}
+                />
+                <ConfirmDialog
+                    visible={isDeleteDraftVisible}
+                    destructive
+                    title="Delete draft?"
+                    message={<Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}><Em>{selectedDraft?.title || 'Untitled'}</Em> will be deleted from this device.</Text>}
+                    confirmLabel="Delete"
+                    onDismiss={() => setIsDeleteDraftVisible(false)}
+                    onConfirm={async () => {
+                        if (selectedDraft) await deleteDraft(selectedDraft.id);
+                        setIsDeleteDraftVisible(false);
+                        setSelectedDraft(null);
+                    }}
+                />
 
                 <PublishDraftDialog
                     visible={isPublishDialogVisible}
@@ -1676,37 +1004,28 @@ export default function Files() {
                 />
             </Portal>
 
-            <View style={styles.fabContainer}>
+            {/* Expressive FAB stack: small secondary actions above the primary extended FAB. */}
+            <View style={[styles.fabContainer, { bottom: 16 + insets.bottom }]}>
+                {currentDir !== '' && mode === 'posts' && (
+                    <FAB size="small" variant="surface" icon="arrow-up" accessibilityLabel="Up one folder" onPress={handleNavigateUp} />
+                )}
                 <FAB
-                    icon={mode === 'posts' ? 'file-document-outline' : mode === 'drafts' ? 'pencil-box-outline' : 'file-plus-outline'}
-                    label={mode === 'posts' ? 'New Post' : mode === 'drafts' ? 'New Draft' : 'New Asset'}
-                    style={styles.fabContent}
+                    size="small"
+                    variant="secondary"
+                    icon="open-in-new"
+                    accessibilityLabel="Open site (hold for GitHub)"
+                    onPress={() => Linking.openURL(repoConfig?.siteUrl || `https://github.com/${repoPath}`)}
+                    onLongPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                        Linking.openURL(`https://github.com/${repoPath}`);
+                    }}
+                />
+                <FAB
+                    variant="primary"
+                    icon={mode === 'assets' ? 'image-plus' : mode === 'drafts' ? 'pencil-plus' : 'plus'}
+                    label={mode === 'posts' ? 'New post' : mode === 'drafts' ? 'New draft' : 'Upload'}
                     onPress={handleAction}
                 />
-                <View style={{ alignItems: 'center', gap: 12 }}>
-                    {currentDir !== '' && mode === 'posts' && (
-                        <FAB
-                            icon="arrow-left"
-                            style={[styles.fabContent, { backgroundColor: theme.colors.surfaceVariant }]}
-                            onPress={handleNavigateUp}
-                        />
-                    )}
-                    <FAB
-                        icon="web"
-                        style={styles.fabContent}
-                        onPress={() => {
-                            if (repoConfig?.siteUrl) {
-                                Linking.openURL(repoConfig.siteUrl);
-                            } else {
-                                Linking.openURL(`https://github.com/${repoPath}`);
-                            }
-                        }}
-                        onLongPress={() => {
-                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                            Linking.openURL(`https://github.com/${repoPath}`);
-                        }}
-                    />
-                </View>
             </View>
         </View >
     );
@@ -1751,19 +1070,12 @@ const styles = StyleSheet.create({
     listItemTitle: { fontSize: 17, fontWeight: '600' },
     listItemSubtitle: { fontSize: 13, opacity: 0.6, marginTop: 2 },
     emptyState: { flex: 1, padding: 64, alignItems: 'center', justifyContent: 'center' },
-    fabContainer: {
-        position: 'absolute',
-        right: 16,
-        bottom: 16,
-        flexDirection: 'row',
-        alignItems: 'flex-end',
-        gap: 12,
-    },
+    fabContainer: { position: 'absolute', right: 16, alignItems: 'flex-end', gap: 12 },
     fabContent: {
         elevation: 4,
     },
     tabContainer: {
-        paddingBottom: 8,
+        paddingBottom: 12,
     },
     assetList: {
         paddingTop: 8,
@@ -1800,6 +1112,8 @@ const styles = StyleSheet.create({
         padding: 2
     },
     assetName: { fontSize: 11, fontWeight: '500', textAlign: 'center' },
+    cardGrid: { paddingHorizontal: 11, paddingTop: 0, paddingBottom: 100 },
+    folderRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 4, paddingBottom: 4 },
     draftList: {
         paddingHorizontal: 16,
         paddingTop: 4,

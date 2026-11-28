@@ -2,14 +2,14 @@ import React, { memo, useEffect } from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 import { Portal, Surface, Text, useTheme } from 'react-native-paper';
 import Animated, {
-    Easing,
     runOnJS,
     useAnimatedStyle,
     useSharedValue,
-    withDelay,
-    withTiming
+    withSpring,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ExpressiveMotion } from '../constants/motion';
+import { Shape } from '../constants/theme';
 
 interface AppToastProps {
     visible: boolean;
@@ -19,10 +19,13 @@ interface AppToastProps {
     duration?: number;
 }
 
+const HIDDEN_Y = -120;
+
 const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3000 }: AppToastProps) => {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
-    const translateY = useSharedValue(-100);
+    const translateY = useSharedValue(HIDDEN_Y);
+    const scale = useSharedValue(0.9);
     const opacity = useSharedValue(0);
 
     // Using primaryContainer for more visibility while respecting Material You
@@ -30,43 +33,39 @@ const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3000 
     const textColor = type === 'error' ? theme.colors.onErrorContainer : theme.colors.onPrimaryContainer;
 
     useEffect(() => {
-        if (visible) {
-            translateY.value = withTiming(insets.top + (Platform.OS === 'ios' ? 0 : 10), {
-                duration: 500,
-                easing: Easing.out(Easing.back(1.5))
+        // Only the auto-dismiss path notifies the parent; hiding because the
+        // parent already set visible=false must not call back into it.
+        const hide = (notify: boolean) => {
+            translateY.value = withSpring(HIDDEN_Y, ExpressiveMotion.spatial.fast);
+            scale.value = withSpring(0.9, ExpressiveMotion.spatial.fast);
+            opacity.value = withSpring(0, ExpressiveMotion.effects.fast, (finished) => {
+                if (finished && notify) runOnJS(onDismiss)();
             });
-            opacity.value = withTiming(1, { duration: 400 });
+        };
 
-            const timer = setTimeout(() => {
-                hide();
-            }, duration);
-
-            return () => clearTimeout(timer);
-        } else {
-            hide(0);
+        if (!visible) {
+            hide(false);
+            return;
         }
-    }, [visible, insets.top]);
 
-    const hide = (delay = 0) => {
-        'worklet';
-        translateY.value = withDelay(delay, withTiming(-100, {
-            duration: 400,
-            easing: Easing.in(Easing.back(1.5))
-        }));
-        opacity.value = withDelay(delay, withTiming(0, { duration: 300 }, () => {
-            runOnJS(onDismiss)();
-        }));
-    };
+        // Expressive spatial spring: drops in with a small, physical overshoot.
+        translateY.value = withSpring(insets.top + (Platform.OS === 'ios' ? 0 : 10), ExpressiveMotion.spatial.default);
+        scale.value = withSpring(1, ExpressiveMotion.spatial.default);
+        opacity.value = withSpring(1, ExpressiveMotion.effects.default);
+
+        const timer = setTimeout(() => hide(true), duration);
+        return () => clearTimeout(timer);
+    }, [visible, message, insets.top, duration, onDismiss, translateY, scale, opacity]);
 
     const animatedStyle = useAnimatedStyle(() => ({
-        transform: [{ translateY: translateY.value }],
+        transform: [{ translateY: translateY.value }, { scale: scale.value }],
         opacity: opacity.value,
-        display: (opacity.value === 0 && translateY.value === -100) ? 'none' : 'flex'
+        display: opacity.value < 0.01 && translateY.value <= HIDDEN_Y + 1 ? 'none' : 'flex',
     }));
 
     return (
         <Portal>
-            <Animated.View style={[styles.container, animatedStyle]}>
+            <Animated.View pointerEvents="none" style={[styles.container, animatedStyle]}>
                 <Surface elevation={3} style={[styles.surface, { backgroundColor }]}>
                     <View style={styles.content}>
                         <Image
@@ -74,7 +73,7 @@ const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3000 
                             style={styles.icon}
                             resizeMode="contain"
                         />
-                        <Text style={[styles.text, { color: textColor }]} variant="bodyMedium">
+                        <Text style={[styles.text, { color: textColor }]} variant="labelLarge">
                             {message}
                         </Text>
                     </View>
@@ -95,20 +94,11 @@ const styles = StyleSheet.create({
         paddingHorizontal: 16,
     },
     surface: {
-        borderRadius: 24,
+        borderRadius: Shape.full,
         paddingHorizontal: 20,
-        paddingVertical: 12,
+        paddingVertical: 14,
         maxWidth: '95%',
         alignSelf: 'center',
-        ...Platform.select({
-            android: { elevation: 4 },
-            ios: {
-                shadowColor: '#000',
-                shadowOffset: { width: 0, height: 4 },
-                shadowOpacity: 0.1,
-                shadowRadius: 8,
-            }
-        })
     },
     content: {
         flexDirection: 'row',
@@ -122,9 +112,8 @@ const styles = StyleSheet.create({
         marginRight: 10,
     },
     text: {
-        fontWeight: '600',
         textAlign: 'center',
-    }
+    },
 });
 
 export default memo(AppToast);

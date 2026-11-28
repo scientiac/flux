@@ -1,6 +1,9 @@
 import { exchangeCodeAsync, makeRedirectUri, useAuthRequest } from 'expo-auth-session';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
+import { isRunningInExpoGo } from 'expo';
+import Constants from 'expo-constants';
+import { resetTokenCache } from '../lib/github';
 import * as React from 'react';
 import { Platform } from 'react-native';
 
@@ -20,12 +23,16 @@ export function useGitHubAuth(clientId: string, clientSecret: string) {
     const [error, setError] = React.useState<string | null>(null);
     const processedCodeRef = React.useRef<string | null>(null);
 
-    // This is the CRITICAL part for Android / Expo Go
-    // We must use the proxy to get a valid https://auth.expo.io URL
-    // instead of an exp:// URL that GitHub doesn't support.
-    const redirectUri = makeRedirectUri({
-        // For Expo Go, we omit the scheme to trigger the proxy
-    });
+    // Installed app: flux://. Expo Go: exp://<dev server host>.
+    // makeRedirectUri() can't be trusted in Expo Go on SDK 58: Expo Go reports
+    // executionEnvironment 'bare', and on a tunnel (*.exp.direct) expo-linking
+    // drops the host because app.json defines a custom scheme, so it returns
+    // flux://, which Expo Go never receives. Build the Expo Go URI ourselves.
+    const expoGoHost = isRunningInExpoGo() ? Constants.expoConfig?.hostUri : undefined;
+    const redirectUri = expoGoHost ? `exp://${expoGoHost}` : makeRedirectUri();
+    React.useEffect(() => {
+        if (__DEV__) console.log(`[GitHub Auth] Expo Go: ${isRunningInExpoGo()}, redirect URI: ${redirectUri}`);
+    }, [redirectUri]);
 
     const [request, response, promptAsync] = useAuthRequest(
         {
@@ -72,6 +79,7 @@ export function useGitHubAuth(clientId: string, clientSecret: string) {
 
             if (tokenResponse.accessToken) {
                 await SecureStore.setItemAsync(TOKEN_KEY, tokenResponse.accessToken);
+                resetTokenCache();
                 setToken(tokenResponse.accessToken);
             } else {
                 setError('No access token received from GitHub');
@@ -103,6 +111,7 @@ export function useGitHubAuth(clientId: string, clientSecret: string) {
 
     async function logout() {
         await SecureStore.deleteItemAsync(TOKEN_KEY);
+        resetTokenCache();
         setToken(null);
         processedCodeRef.current = null;
     }

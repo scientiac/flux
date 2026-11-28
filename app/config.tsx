@@ -3,10 +3,14 @@ import axios from 'axios';
 import { Buffer } from 'buffer';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useAppNavigation } from '../hooks/use-app-navigation';
 import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
-import { Appbar, Button, Dialog, HelperText, IconButton, Portal, SegmentedButtons, Surface, Switch, Text, TextInput, useTheme } from 'react-native-paper';
+import { Dialog, HelperText, IconButton, Portal, SegmentedButtons, Surface, Switch, Text, useTheme } from 'react-native-paper';
+import TopBar from '../components/TopBar';
+import ConfirmDialog, { Em } from '../components/ConfirmDialog';
+import Field from '../components/Field';
 import { useAppContext } from '../context/AppContext';
 
 export default function Config() {
@@ -14,6 +18,7 @@ export default function Config() {
     const theme = useTheme();
     const router = useRouter();
     const { from } = useLocalSearchParams();
+    const { openDashboard, backToSites } = useAppNavigation();
 
     const repoPath = config.repo;
     const currentRepoConfig = repoPath ? config.repoConfigs[repoPath] : null;
@@ -81,8 +86,10 @@ export default function Config() {
         updateRepoConfig(repoPath, updatedRepoConfig);
         showToast('Settings saved', 'success');
 
-        if (from === 'dashboard') router.back();
-        else router.replace('/files');
+        // Editing from the dashboard: go back to it. New site: go forward into its dashboard,
+        // leaving [sites, dashboard] so back from there returns to the sites list.
+        if (from === 'dashboard' && router.canGoBack()) router.back();
+        else openDashboard();
 
         // 2. Perform heavy validation and sync in the background
         (async () => {
@@ -141,14 +148,12 @@ export default function Config() {
                 showToast('GitHub sync background task failed', 'error');
             }
         })();
-    }, [repoPath, contentDir, useStaticFolder, staticDir, assetsDir, postTemplate, siteUrl, showAdvancedFiles, syncSettingsToGitHub, sortBy, updateRepoConfig, from, router]);
+    }, [repoPath, contentDir, useStaticFolder, staticDir, assetsDir, postTemplate, siteUrl, showAdvancedFiles, syncSettingsToGitHub, sortBy, updateRepoConfig, from, router, openDashboard]);
 
+    // Pop (with the proper back animation) instead of replacing the screen.
     const handleBack = useCallback(() => {
-        if (!currentRepoConfig) {
-            router.replace('/');
-        } else {
-            router.replace('/files?notice=no_changes');
-        }
+        if (router.canGoBack()) router.back();
+        else router.replace(currentRepoConfig ? '/files' : '/');
         return true;
     }, [currentRepoConfig, router]);
 
@@ -183,37 +188,20 @@ export default function Config() {
 
         await removeRepoConfig(repoPath);
         showToast('Site removed from Flux', 'success');
-        setTimeout(() => router.replace('/'), 800);
-    }, [repoPath, removeRepoConfig, showToast, router]);
+        backToSites();
+    }, [repoPath, removeRepoConfig, showToast, backToSites]);
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <Appbar.Header elevated={false} style={{ backgroundColor: theme.colors.background }}>
-                <Appbar.BackAction onPress={handleBack} />
-                <Appbar.Content title="Site Settings" titleStyle={{ fontWeight: 'bold' }} />
-                {currentRepoConfig && (
-                    <Button
-                        icon="delete-outline"
-                        mode="text"
-                        onPress={() => setRemoveDialogVisible(true)}
-                        textColor={theme.colors.error}
-                        compact
-                    >
-                        Remove
-                    </Button>
-                )}
-                <Button
-                    icon="content-save-outline"
-                    mode="text"
-                    onPress={validateAndSave}
-                    disabled={isValidating || !contentDir}
-                    loading={isValidating}
-                    compact
-                    style={{ marginRight: 12 }}
-                >
-                    Save
-                </Button>
-            </Appbar.Header>
+            <TopBar
+                title="Site settings"
+                subtitle={repoPath || undefined}
+                onBack={handleBack}
+                actions={[
+                    ...(currentRepoConfig ? [{ icon: 'delete-outline', label: 'Remove site', tone: 'danger' as const, onPress: () => setRemoveDialogVisible(true) }] : []),
+                    { icon: 'check', label: 'Save settings', text: 'Save', tone: 'filled' as const, onPress: validateAndSave, disabled: isValidating || !contentDir, loading: isValidating },
+                ]}
+            />
 
             <ScrollView contentContainerStyle={styles.content}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 24, flexWrap: 'wrap', gap: 8 }}>
@@ -241,7 +229,8 @@ export default function Config() {
                 </Surface>
 
                 <View style={styles.inputGroup}>
-                    <TextInput
+                    <Field
+                        surface="screen"
                         label="Site URL"
                         value={siteUrl}
                         onChangeText={setSiteUrl}
@@ -252,13 +241,14 @@ export default function Config() {
                         style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
                         selectionColor={theme.colors.primary}
                         activeUnderlineColor={theme.colors.primary}
-                        left={<TextInput.Icon icon="web" />}
+                        left={<Field.Icon icon="web" />}
                     />
                     <HelperText type="info">Your site's public URL. Used for quick access from the dashboard.</HelperText>
                 </View>
 
                 <View style={styles.inputGroup}>
-                    <TextInput
+                    <Field
+                        surface="screen"
                         label="Posts Directory"
                         value={contentDir}
                         onChangeText={setContentDir}
@@ -267,7 +257,7 @@ export default function Config() {
                         style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
                         selectionColor={theme.colors.primary}
                         activeUnderlineColor={theme.colors.primary}
-                        left={<TextInput.Icon icon="folder-outline" />}
+                        left={<Field.Icon icon="folder-outline" />}
                     />
                     <HelperText type="info">Where your markdown files are stored.</HelperText>
                 </View>
@@ -284,7 +274,8 @@ export default function Config() {
 
                 {useStaticFolder && (
                     <View style={styles.inputGroup}>
-                        <TextInput
+                        <Field
+                        surface="screen"
                             label="Static Directory"
                             value={staticDir}
                             onChangeText={setStaticDir}
@@ -293,14 +284,15 @@ export default function Config() {
                             style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
                             selectionColor={theme.colors.primary}
                             activeUnderlineColor={theme.colors.primary}
-                            left={<TextInput.Icon icon="folder-home-outline" />}
+                            left={<Field.Icon icon="folder-home-outline" />}
                         />
                         <HelperText type="info">The root directory for static files (e.g. 'static' for Zola).</HelperText>
                     </View>
                 )}
 
                 <View style={styles.inputGroup}>
-                    <TextInput
+                    <Field
+                        surface="screen"
                         label={useStaticFolder ? "Assets Directory (relative to Static)" : "Assets Directory (relative to root)"}
                         value={assetsDir}
                         onChangeText={setAssetsDir}
@@ -309,24 +301,23 @@ export default function Config() {
                         style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
                         selectionColor={theme.colors.primary}
                         activeUnderlineColor={theme.colors.primary}
-                        left={<TextInput.Icon icon="image-outline" />}
+                        left={<Field.Icon icon="image-outline" />}
                     />
                     <HelperText type="info">Where images will be placed. Markdown links will use this path.</HelperText>
                 </View>
 
                 <View style={styles.inputGroup}>
-                    <TextInput
+                    <Field
+                        surface="screen"
                         label="Post Frontmatter Template"
                         value={postTemplate}
                         onChangeText={setPostTemplate}
-                        mode="flat"
                         multiline
-                        numberOfLines={10}
-                        placeholder="---\ntitle: {{title}}\n---"
-                        style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant, minHeight: 180, paddingVertical: 8 }]}
+                        placeholder={'---\ntitle: {{title}}\n---'}
+                        textAlignVertical="top"
+                        style={{ minHeight: 168 }}
+                        contentStyle={{ fontFamily: 'monospace', fontSize: 14, lineHeight: 20, paddingTop: 16 }}
                         selectionColor={theme.colors.primary}
-                        activeUnderlineColor={theme.colors.primary}
-                        left={<TextInput.Icon icon="file-document-edit-outline" style={{ marginTop: 8 }} />}
                     />
                     <HelperText type="info">Defines the frontmatter for new posts. Use {'{{title}}'}, {'{{date}}'} and {'{{time}}'} as placeholders.</HelperText>
                 </View>
@@ -370,19 +361,15 @@ export default function Config() {
             </ScrollView>
 
             <Portal>
-                <Dialog visible={removeDialogVisible} onDismiss={() => setRemoveDialogVisible(false)} style={{ borderRadius: 28 }}>
-                    <Dialog.Icon icon="alert-circle-outline" color={theme.colors.error} />
-                    <Dialog.Title style={{ textAlign: 'center' }}>Remove Site?</Dialog.Title>
-                    <Dialog.Content>
-                        <Text variant="bodyMedium" style={{ textAlign: 'center' }}>
-                            This will remove <Text style={{ fontWeight: 'bold' }}>{repoPath}</Text> from your configured sites, including its cached data and local drafts. This does not delete anything from GitHub.
-                        </Text>
-                    </Dialog.Content>
-                    <Dialog.Actions>
-                        <Button onPress={() => setRemoveDialogVisible(false)}>Cancel</Button>
-                        <Button onPress={handleRemoveSite} textColor={theme.colors.error}>Remove</Button>
-                    </Dialog.Actions>
-                </Dialog>
+                <ConfirmDialog
+                    visible={removeDialogVisible}
+                    destructive
+                    title="Remove site?"
+                    message="Removes it from Flux with its cache and drafts. Nothing is deleted on GitHub."
+                    confirmLabel="Remove"
+                    onDismiss={() => setRemoveDialogVisible(false)}
+                    onConfirm={handleRemoveSite}
+                />
             </Portal>
         </View>
     );

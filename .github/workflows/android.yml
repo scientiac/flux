@@ -1,0 +1,188 @@
+name: Android
+
+# Builds the app on GitHub's runners (no EAS / Expo cloud needed).
+#
+#   push to master    -> build; if app.json's version has no release yet, publish
+#                        GitHub Release "vX.Y.Z" (tag created automatically)
+#   tag v*            -> build and publish that version
+#   pull_request      -> build only (artifact)
+#   workflow_dispatch -> manual build from the Actions tab
+#
+# So shipping an update is: bump "version" + "android.versionCode" in app.json,
+# push to master. Pushes that don't change the version just build.
+#
+# Signing uses four repository secrets (Settings -> Secrets and variables -> Actions):
+#   ANDROID_KEYSTORE_BASE64   base64 of your upload keystore (.jks)
+#   ANDROID_KEYSTORE_PASSWORD keystore password
+#   ANDROID_KEY_ALIAS         key alias
+#   ANDROID_KEY_PASSWORD      key password (may equal the keystore password)
+# Without them the APK is debug-signed and is never published (tag builds fail).
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      apk-name: ${{ steps.meta.outputs.apk-name }}
+      version: ${{ steps.meta.outputs.version }}
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          # Only builds from master write to the Gradle cache; PRs just read it.
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Read app version
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "apk-name=flux-v$VERSION.apk" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF_NAME#v}" != "$VERSION" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match app.json version $VERSION"
+            exit 1
+          fi
+          # versionCode must follow major*10000 + minor*100 + patch, so it always increases with the version.
+          CODE=$(node -p "require('./app.json').expo.android.versionCode")
+          EXPECTED=$(node -p "const [a,b,c]='$VERSION'.split('.').map(Number); a*10000+b*100+c")
+          if [ "$CODE" != "$EXPECTED" ]; then
+            echo "::error::android.versionCode is $CODE but version $VERSION needs $EXPECTED"
+            exit 1
+          fi
+
+      - name: Generate native project
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Decode upload keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set; the APK will be signed with the debug key."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          echo "FLUX_KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          FLUX_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          FLUX_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          FLUX_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify signature
+        id: verify
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
+          if grep -q "CN=Android Debug" "$RUNNER_TEMP/certs.txt"; then
+            echo "signed=debug" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Refusing to release a debug-signed APK. Add the ANDROID_* signing secrets."
+              exit 1
+            fi
+          else
+            echo "signed=release" >> "$GITHUB_OUTPUT"
+          fi
+          mv "$APK" "${{ steps.meta.outputs.apk-name }}"
+          sha256sum "${{ steps.meta.outputs.apk-name }}" > "${{ steps.meta.outputs.apk-name }}.sha256"
+
+      - name: Decide whether to publish
+        id: decide
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          SIGNED: ${{ steps.verify.outputs.signed }}
+        run: |
+          PUBLISH=false
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            PUBLISH=true
+          elif [[ "$GITHUB_REF" == refs/heads/master ]]; then
+            if [[ "$SIGNED" != release ]]; then
+              echo "::warning::Not publishing: the APK is debug-signed (add the ANDROID_* signing secrets)."
+            elif git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+              echo "v$VERSION is already released; bump the version in app.json to publish a new one."
+            else
+              PUBLISH=true
+            fi
+          fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Flux v${{ steps.meta.outputs.version }}"
+            echo "- Signing: **${{ steps.verify.outputs.signed }}**"
+            echo "- Publishing: **${{ steps.decide.outputs.publish }}**"
+            echo "- Size: $(du -h '${{ steps.meta.outputs.apk-name }}' | cut -f1)"
+            echo '```'
+            grep -E "SHA-256 digest" "$RUNNER_TEMP/certs.txt" | head -1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.apk-name }}
+          path: |
+            ${{ steps.meta.outputs.apk-name }}
+            ${{ steps.meta.outputs.apk-name }}.sha256
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.apk-name }}
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: Flux v${{ needs.build.outputs.version }}
+          # On master pushes this creates the tag at the built commit.
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            ${{ needs.build.outputs.apk-name }}
+            ${{ needs.build.outputs.apk-name }}.sha256

@@ -1,15 +1,20 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import axios from 'axios';
-import { Buffer } from 'buffer';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
 import React, { memo, useCallback, useEffect, useState } from 'react';
 import { BackHandler, Dimensions, FlatList, RefreshControl, StyleSheet, View } from 'react-native';
-import { Appbar, Button, Dialog, Divider, FAB, IconButton, Menu, Portal, Searchbar, Surface, Text, TextInput, TouchableRipple, useTheme } from 'react-native-paper';
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import { Button, Dialog, Divider, FAB, IconButton, Portal, Surface, Text, TouchableRipple, useTheme } from 'react-native-paper';
+import TopBar from '../components/TopBar';
+import SearchField from '../components/SearchField';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import ConfirmDialog, { Em } from '../components/ConfirmDialog';
+import Field from '../components/Field';
+import ItemMenu, { type ItemMenuHandle, type MenuEntry } from '../components/ItemMenu';
+import { RowSkeleton } from '../components/Skeleton';
 import { useAppContext } from '../context/AppContext';
+import { classifyFile, isEditable, notEditableMessage } from '../lib/file-types';
+import { copyPath, listDir, moveDir, moveFile, putFile, putText, refresh, removeDir, removeFile, useRepo } from '../lib/repo-store';
 
 const { width } = Dimensions.get('window');
 
@@ -38,35 +43,6 @@ const frontTruncate = (text: string, maxLength: number) => {
     return '...' + text.slice(-(maxLength - 3));
 };
 
-const SkeletonItem = memo(() => {
-    const theme = useTheme();
-    const opacity = useSharedValue(0.1);
-
-    useEffect(() => {
-        opacity.value = withRepeat(
-            withSequence(
-                withTiming(0.25, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
-                withTiming(0.1, { duration: 1000, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-        );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-        opacity: opacity.value,
-    }));
-
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 16, backgroundColor: theme.colors.surface }}>
-            <View style={{ padding: 16, height: 60, flexDirection: 'row', alignItems: 'center' }}>
-                <Animated.View style={[animatedStyle, { width: 24, height: 24, borderRadius: 12, backgroundColor: theme.colors.onSurfaceVariant, marginRight: 16 }]} />
-                <Animated.View style={[animatedStyle, { height: 20, width: '60%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-            </View>
-        </Surface>
-    );
-});
-
 // Reusable Dialogs
 const RenameDialog = ({ visible, onDismiss, onRename, initialValue, title = "Rename", label = "Name" }: { visible: boolean, onDismiss: () => void, onRename: (val: string) => void, initialValue: string, title?: string, label?: string }) => {
     const theme = useTheme();
@@ -76,7 +52,7 @@ const RenameDialog = ({ visible, onDismiss, onRename, initialValue, title = "Ren
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>{title}</Dialog.Title>
             <Dialog.Content>
-                <TextInput label={label} value={localValue} onChangeText={setLocalValue} mode="flat" autoFocus style={{ backgroundColor: theme.colors.surfaceVariant }} />
+                <Field label={label} value={localValue} onChangeText={setLocalValue} mode="flat" autoFocus style={{ backgroundColor: theme.colors.surfaceVariant }} />
             </Dialog.Content>
             <Dialog.Actions>
                 <Button onPress={onDismiss}>Cancel</Button>
@@ -92,17 +68,18 @@ const NewMarkdownDialog = ({ visible, onDismiss, onCreate }: { visible: boolean,
     useEffect(() => { if (visible) setLocalValue(''); }, [visible]);
     return (
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
-            <Dialog.Title>New Markdown File</Dialog.Title>
+            <Dialog.Title>New File</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label="Filename"
                     value={localValue}
                     onChangeText={setLocalValue}
-                    mode="flat"
                     autoFocus
-                    style={{ backgroundColor: theme.colors.surfaceVariant }}
-                    right={<TextInput.Affix text=".md" />}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="notes.md, config.toml, style.css…"
                 />
+                <Text variant="bodySmall" style={{ marginTop: 8, opacity: 0.6 }}>Any text file. Names without an extension get .md.</Text>
             </Dialog.Content>
             <Dialog.Actions>
                 <Button onPress={onDismiss}>Cancel</Button>
@@ -120,7 +97,7 @@ const ImageNameDialog = ({ visible, onDismiss, onConfirm, initialValue, extensio
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>New Asset</Dialog.Title>
             <Dialog.Content>
-                <TextInput label="Filename" value={localValue} onChangeText={setLocalValue} mode="flat" autoFocus style={{ backgroundColor: theme.colors.surfaceVariant }} right={extension ? <TextInput.Affix text={'.' + extension} /> : null} />
+                <Field label="Filename" value={localValue} onChangeText={setLocalValue} mode="flat" autoFocus style={{ backgroundColor: theme.colors.surfaceVariant }} right={extension ? <Field.Affix text={'.' + extension} /> : null} />
                 {size ? (
                     <Text variant="bodySmall" style={{ marginTop: 8, opacity: 0.6, textAlign: 'right' }}>File size: {formatBytes(size)}</Text>
                 ) : null}
@@ -169,11 +146,15 @@ export default function AdvancedFiles() {
     const { repo: repoParam } = useLocalSearchParams();
     const { config, showToast } = useAppContext();
     const repoPath = (repoParam as string) || config.repo;
-    const isConfigured = repoPath ? !!config.repoConfigs[repoPath] : false;
 
     const [currentPath, setCurrentPath] = useState('');
-    const [items, setItems] = useState<any[]>([]);
-    const [isLoading, setIsLoading] = useState(false);
+    // Listed straight from the cached repo tree: folders open instantly, edits apply optimistically.
+    const snap = useRepo(repoPath);
+    const items = React.useMemo(() => {
+        if (!snap) return [];
+        return listDir(snap, currentPath).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+    }, [snap, currentPath]);
+    const isLoading = !snap?.hasData;
     const [isRefreshing, setIsRefreshing] = useState(false);
 
     // Dialog States
@@ -187,64 +168,31 @@ export default function AdvancedFiles() {
     const [pickedAssetExtension, setPickedAssetExtension] = useState('');
     const [pickedAssetSize, setPickedAssetSize] = useState<number | undefined>();
     const [searchQuery, setSearchQuery] = useState('');
+    const [fabOpen, setFabOpen] = useState(false);
+    const insets = useSafeAreaInsets();
     const [clipboard, setClipboard] = useState<{ item: any, action: 'copy' | 'move' } | null>(null);
-    const [menuAnchor, setMenuAnchor] = useState({ x: 0, y: 0 });
-    const [menuVisible, setMenuVisible] = useState(false);
+    const menuRef = React.useRef<ItemMenuHandle<any>>(null);
+    const menuEntries = useCallback((): MenuEntry[] => [
+        { key: 'copy', title: 'Copy', icon: 'content-copy' },
+        { key: 'move', title: 'Move', icon: 'file-move-outline' },
+        { key: 'rename', title: 'Rename', icon: 'cursor-text' },
+        { key: 'delete', title: 'Delete', icon: 'delete-outline', destructive: true },
+    ], []);
 
     const filteredItems = React.useMemo(() => {
         if (!searchQuery) return items;
         return items.filter(item => item.name.toLowerCase().includes(searchQuery.toLowerCase()));
     }, [items, searchQuery]);
 
-    const fetchRecursive = async (path: string, token: string | null): Promise<any[]> => {
-        if (!repoPath) return [];
-        let all: any[] = [];
-        try {
-            const res = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${path}`, {
-                headers: token ? { Authorization: `token ${token}` } : {}
-            });
-            const items = Array.isArray(res.data) ? res.data : [res.data];
-            for (const item of items) {
-                all.push(item);
-                if (item.type === 'dir') {
-                    const sub = await fetchRecursive(item.path, token);
-                    all = [...all, ...sub];
-                }
-            }
-        } catch (e: any) {
-            console.error('[Advanced] Fetch recursive failed', e.message);
-        }
-        return all;
-    };
-
     const fetchItems = useCallback(async (isRefresh = false) => {
         if (!repoPath) return;
         if (isRefresh) setIsRefreshing(true);
-        else {
-            setIsLoading(true);
-            setItems([]); // Clear current items to trigger skeletons
-        }
-
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const response = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${currentPath}`, {
-                headers: { Authorization: `token ${token}`, 'Cache-Control': 'no-cache' }
-            });
-            const data = Array.isArray(response.data) ? response.data : [response.data];
-            // Sort: Dirs first, then files
-            const sorted = data.sort((a: any, b: any) => {
-                if (a.type === b.type) return a.name.localeCompare(b.name);
-                return a.type === 'dir' ? -1 : 1;
-            });
-            setItems(sorted);
-        } catch (e: any) {
-            console.error('[Advanced] Fetch failed', e);
-            showToast('Failed to fetch files', 'error');
+            await refresh(repoPath, { force: isRefresh });
         } finally {
-            setIsLoading(false);
             setIsRefreshing(false);
         }
-    }, [repoPath, currentPath]);
+    }, [repoPath]);
 
     useEffect(() => { fetchItems(); }, [fetchItems]);
 
@@ -264,186 +212,60 @@ export default function AdvancedFiles() {
         return () => backHandler.remove();
     }, [handleBack]);
 
-    const handleRename = async (newName: string) => {
+    const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+    const handleRename = (newName: string) => {
         if (!selectedItem || !repoPath || !newName) return;
-        const previousItems = items;
         setIsRenameVisible(false);
-        setIsLoading(true);
-        setItems([]); // Clear list to show skeletons
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const oldPath = selectedItem.path;
-            const newPath = currentPath ? `${currentPath}/${newName}` : newName;
-
-            if (selectedItem.type === 'dir') {
-                // Recursive Directory Rename
-                const allItems = await fetchRecursive(oldPath, token);
-                const filesToMove = allItems.filter(item => item.type === 'file');
-
-                for (const file of filesToMove) {
-                    const fileRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${file.path}`, {
-                        headers: { Authorization: `token ${token}` }
-                    });
-                    const relativePath = file.path.substring(oldPath.length);
-                    const newFilePath = newPath + relativePath;
-
-                    await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newFilePath}`, {
-                        message: `fix!(repo): moved ${file.path} to ${newFilePath}`,
-                        content: fileRes.data.content,
-                        sha: undefined
-                    }, { headers: { Authorization: `token ${token}` } });
-
-                    await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${file.path}`, {
-                        headers: { Authorization: `token ${token}` },
-                        data: { message: `fix!(repo): deleted old file after move`, sha: fileRes.data.sha }
-                    });
-                }
-            } else {
-                const fileRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${oldPath}`, {
-                    headers: { Authorization: `token ${token}` }
-                });
-
-                await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newPath}`, {
-                    message: `fix!(repo): renamed ${selectedItem.name} to ${newName}`,
-                    content: fileRes.data.content,
-                    sha: undefined
-                }, { headers: { Authorization: `token ${token}` } });
-
-                await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${oldPath}`, {
-                    headers: { Authorization: `token ${token}` },
-                    data: { message: `fix!(repo): deleted old file after rename`, sha: fileRes.data.sha }
-                });
-            }
-
-            showToast('Renamed successfully', 'success');
-            fetchItems();
-        } catch (e: any) {
-            console.error('Rename failed', e);
-            showToast('Rename failed', 'error');
-            setItems(previousItems);
-            setIsLoading(false);
-        } finally {
-            setSelectedItem(null);
+        const newPath = join(currentPath, newName);
+        if (newPath !== selectedItem.path) {
+            const msg = `fix!(repo): renamed ${selectedItem.name} to ${newName}`;
+            if (selectedItem.type === 'dir') moveDir(repoPath, selectedItem.path, newPath, msg, `Renamed to ${newName}`);
+            else moveFile(repoPath, selectedItem.path, newPath, msg, `Renamed to ${newName}`);
         }
+        setSelectedItem(null);
     };
 
-    const handleDelete = async () => {
+    const handleDelete = () => {
         if (!selectedItem || !repoPath) return;
-        const previousItems = items;
         setIsDeleteVisible(false);
-        setIsLoading(true);
-        setItems([]); // Clear list to show skeletons
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-
-            if (selectedItem.type === 'dir') {
-                const allItems = await fetchRecursive(selectedItem.path, token);
-                const filesToDelete = allItems.filter(item => item.type === 'file');
-
-                for (const file of filesToDelete) {
-                    await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${file.path}`, {
-                        headers: { Authorization: `token ${token}` },
-                        data: { message: `fix!(repo): deleted ${file.path} (recursive)`, sha: file.sha }
-                    });
-                }
-            } else {
-                await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${selectedItem.path}`, {
-                    headers: { Authorization: `token ${token}` },
-                    data: { message: `fix!(repo): deleted ${selectedItem.name}`, sha: selectedItem.sha }
-                });
-            }
-            showToast('Deleted successfully', 'success');
-            fetchItems();
-        } catch (e: any) {
-            console.error('Delete failed', e.message);
-            showToast('Delete failed', 'error');
-            setItems(previousItems);
-            setIsLoading(false);
-        } finally {
-            setSelectedItem(null);
-        }
+        if (selectedItem.type === 'dir') removeDir(repoPath, selectedItem.path, `fix!(repo): deleted ${selectedItem.path} (recursive)`, `Deleted ${selectedItem.name}`);
+        else removeFile(repoPath, selectedItem.path, `fix!(repo): deleted ${selectedItem.name}`, `Deleted ${selectedItem.name}`);
+        setSelectedItem(null);
     };
 
-    const handlePaste = async () => {
+    const handlePaste = () => {
         if (!clipboard || !repoPath) return;
-        const previousItems = items;
-        setIsLoading(true);
-        setItems([]);
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const sourceItem = clipboard.item;
-            const destFolder = currentPath;
-
-            const itemsToProcess = sourceItem.type === 'dir'
-                ? await fetchRecursive(sourceItem.path, token)
-                : [sourceItem];
-
-            for (const item of itemsToProcess) {
-                if (item.type === 'dir') continue;
-                const fileRes = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${item.path}`, {
-                    headers: { Authorization: `token ${token}` }
-                });
-                const parentPathIndex = sourceItem.path.lastIndexOf('/');
-                const relativePath = parentPathIndex === -1 ? '/' + item.path : item.path.substring(parentPathIndex);
-                const newFilePath = (destFolder + relativePath).replace(/^\/+/, '');
-
-                await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newFilePath}`, {
-                    message: `${clipboard.action === 'move' ? 'fix!(repo)' : 'add!(repo)'}: ${clipboard.action === 'move' ? 'moved' : 'copied'} ${item.path} to ${newFilePath}`,
-                    content: fileRes.data.content,
-                }, { headers: { Authorization: `token ${token}` } });
-
-                if (clipboard.action === 'move') {
-                    await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${item.path}`, {
-                        headers: { Authorization: `token ${token}` },
-                        data: { message: `fix!(repo): deleted source after move`, sha: item.sha }
-                    });
-                }
-            }
-
-            showToast(`${clipboard.action === 'move' ? 'Moved' : 'Copied'} successfully`, 'success');
-            setClipboard(null);
-            fetchItems();
-        } catch (e: any) {
-            showToast('Paste failed', 'error');
-            console.error('Paste failed', e);
-            setItems(previousItems);
-            setIsLoading(false);
-        } finally {
-            setIsLoading(false);
+        const source = clipboard.item;
+        const dest = join(currentPath, source.name);
+        if (dest === source.path || (source.type === 'dir' && dest.startsWith(source.path + '/'))) {
+            showToast("Can't paste a folder into itself", 'error');
+            return;
         }
+        const isDir = source.type === 'dir';
+        if (clipboard.action === 'move') {
+            const msg = `fix!(repo): moved ${source.path} to ${dest}`;
+            if (isDir) moveDir(repoPath, source.path, dest, msg, `Moved ${source.name}`);
+            else moveFile(repoPath, source.path, dest, msg, `Moved ${source.name}`);
+        } else {
+            copyPath(repoPath, source.path, dest, isDir, `add!(repo): copied ${source.path} to ${dest}`, `Copied ${source.name}`);
+        }
+        setClipboard(null);
     };
 
     const handleCreateFile = async (name: string) => {
         if (!repoPath || !name) return;
-        const previousItems = items;
         setIsNewFileVisible(false);
-        setIsLoading(true);
-        setItems([]); // Clear list to show skeletons
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const isGitKeep = name.toLowerCase().endsWith('.gitkeep');
-            const fullName = (isGitKeep || name.toLowerCase().endsWith('.md')) ? name : `${name}.md`;
-            const path = currentPath ? `${currentPath}/${fullName}` : fullName;
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${path}`, {
-                message: `add!(content): created ${fullName}`,
-                content: Buffer.from('').toString('base64'),
-            }, { headers: { Authorization: `token ${token}` } });
-            showToast(isGitKeep ? 'Directory created' : 'File created', 'success');
-            fetchItems();
-            if (!isGitKeep) {
-                router.push(`/editor/${encodeURIComponent(path)}?repo=${encodeURIComponent(repoPath)}`);
-            }
-        } catch (e: any) {
-            showToast('Creation failed', 'error');
-            setItems(previousItems);
-            setIsLoading(false);
-        } finally {
-            setIsLoading(false);
-        }
+        const isGitKeep = name.toLowerCase().endsWith('.gitkeep');
+        const base = name.split('/').pop() ?? name;
+        const fullName = isGitKeep || base.includes('.') ? name : `${name}.md`;
+        const path = join(currentPath, fullName);
+        await putText(repoPath, path, '', `add!(repo): created ${fullName}`, isGitKeep ? 'Folder created' : `Created ${fullName}`);
+        if (!isGitKeep) router.push(`/editor/${encodeURIComponent(path)}?repo=${encodeURIComponent(repoPath)}`);
     };
 
     const handlePickFile = async () => {
@@ -463,93 +285,51 @@ export default function AdvancedFiles() {
         }
     };
 
-    const confirmUpload = async (name: string) => {
+    const confirmUpload = (name: string) => {
         if (!lastPickedUri || !name || !repoPath) return;
-        const previousItems = items;
         setIsUploadNameVisible(false);
-        setIsLoading(true);
-        setItems([]); // Clear list to show skeletons
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        const finalName = name.endsWith(`.${pickedAssetExtension}`) ? name : `${name}.${pickedAssetExtension}`;
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const finalName = name.endsWith(`.${pickedAssetExtension}`) ? name : `${name}.${pickedAssetExtension}`;
-            const path = currentPath ? `${currentPath}/${finalName}` : finalName;
-
-            const resp = await fetch(lastPickedUri);
-            const blob = await resp.blob();
-            const reader = new FileReader();
-            reader.onloadend = async () => {
-                const base64Content = (reader.result as string).split(',')[1];
-                try {
-                    await axios.put(`https://api.github.com/repos/${repoPath}/contents/${path}`, {
-                        message: `add!(assets): uploaded ${finalName}`,
-                        content: base64Content,
-                    }, { headers: { Authorization: `token ${token}` } });
-                    showToast('Uploaded successfully', 'success');
-                    fetchItems();
-                } catch (e) {
-                    showToast('Upload failed', 'error');
-                    setItems(previousItems);
-                    setIsLoading(false);
-                }
-            };
-            reader.readAsDataURL(blob);
+            putFile(repoPath, join(currentPath, finalName), lastPickedUri, `add!(assets): uploaded ${finalName}`, `Uploaded ${finalName}`);
         } catch (e: any) {
-            showToast('Upload failed', 'error');
-            setItems(previousItems);
-            setIsLoading(false);
-        } finally {
-            setIsLoading(false);
+            showToast(`Couldn't add file: ${e.message}`, 'error');
         }
+        setLastPickedUri(null);
     };
 
     const renderItem = ({ item }: { item: any }) => (
         <FileItem
             item={item}
             onMenuPress={(e) => {
-                setMenuAnchor({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY });
-                setSelectedItem(item);
-                setMenuVisible(true);
+                // Only the menu re-renders on open: instant.
+                Haptics.selectionAsync();
+                menuRef.current?.open({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }, item);
             }}
             onPress={() => {
                 if (item.type === 'dir') {
+                    Haptics.selectionAsync();
                     setCurrentPath(item.path);
-                } else {
-                    if (!isConfigured) {
-                        showToast('Editing disabled for unconfigured repo', 'info');
-                    } else if (item.name.toLowerCase().endsWith('.md')) {
-                        router.push(`/editor/${encodeURIComponent(item.path)}?repo=${encodeURIComponent(repoPath || '')}`);
-                    } else {
-                        showToast('Only .md files can be edited', 'info');
-                    }
+                    return;
                 }
+                // Any text file opens in the editor (markdown gets preview/assets, the rest plain text).
+                const kind = classifyFile(item.name);
+                if (isEditable(kind)) router.push(`/editor/${encodeURIComponent(item.path)}?repo=${encodeURIComponent(repoPath || '')}`);
+                else showToast(notEditableMessage(kind, item.name), 'info');
             }}
         />
     );
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
-            <Appbar.Header elevated={false} style={{ backgroundColor: theme.colors.background }}>
-                <Appbar.BackAction onPress={handleBack} />
-                <Appbar.Content
-                    title={frontTruncate('/' + (currentPath || ''), 35)}
-                    titleStyle={{ fontWeight: 'bold', fontSize: 18 }}
-                />
-                <Appbar.Action icon="refresh" onPress={() => fetchItems(true)} />
-            </Appbar.Header>
+            <TopBar
+                title={currentPath ? currentPath.split('/').pop()! : (repoPath?.split('/')[1] ?? 'Files')}
+                subtitle={frontTruncate(`${repoPath ?? ''}/${currentPath}`, 42)}
+                onBack={handleBack}
+                actions={[{ icon: 'refresh', label: 'Refresh', onPress: () => fetchItems(true) }]}
+            />
 
-            <View style={styles.searchContainer}>
-                <Searchbar
-                    placeholder="Search files..."
-                    onChangeText={setSearchQuery}
-                    value={searchQuery}
-                    style={[styles.searchbar, { backgroundColor: theme.colors.surfaceVariant }]}
-                    inputStyle={styles.searchbarInput}
-                    selectionColor={theme.colors.primary}
-                    icon="filter-variant"
-                    elevation={0}
-                />
-            </View>
+            <SearchField value={searchQuery} onChangeText={setSearchQuery} placeholder="Search files" />
 
             <FlatList
                 data={filteredItems}
@@ -567,7 +347,7 @@ export default function AdvancedFiles() {
                 ListEmptyComponent={
                     isLoading ? (
                         <View style={{ flex: 1, paddingVertical: 8 }}>
-                            {[1, 2, 3, 4, 5, 6, 7, 8].map(i => <SkeletonItem key={i} />)}
+                            <RowSkeleton count={9} withMeta={false} inset={16} />
                         </View>
                     ) : (
                         <View style={{ flex: 1, paddingTop: 100, alignItems: 'center' }}><Text variant="bodyLarge" style={{ opacity: 0.5 }}>This directory is empty</Text></View>
@@ -575,72 +355,41 @@ export default function AdvancedFiles() {
                 }
             />
 
-            {clipboard && (
-                <View style={{ position: 'absolute', left: 16, bottom: 16, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                    <FAB
-                        icon="close"
-                        style={[styles.fab, { backgroundColor: theme.colors.errorContainer }]}
-                        color={theme.colors.onErrorContainer}
-                        onPress={() => setClipboard(null)}
-                    />
-                    <FAB
-                        icon="content-paste"
-                        label={`Paste ${clipboard.item.name}`}
-                        style={[styles.fab, { backgroundColor: theme.colors.tertiaryContainer }]}
-                        color={theme.colors.onTertiaryContainer}
-                        onPress={handlePaste}
-                    />
+            {clipboard ? (
+                <View style={[styles.clipboardBar, { bottom: 16 + insets.bottom }]}>
+                    <FAB size="small" variant="surface" icon="close" accessibilityLabel="Cancel" onPress={() => setClipboard(null)} />
+                    <FAB variant="tertiary" icon="content-paste" label={`Paste ${clipboard.item.name}`} onPress={handlePaste} />
                 </View>
+            ) : (
+                // Expressive FAB menu: one "+" that expands into labelled actions.
+                <FAB.Group
+                    open={fabOpen}
+                    visible
+                    variant="primary"
+                    icon={fabOpen ? 'close' : 'plus'}
+                    onStateChange={({ open }) => { if (open) Haptics.selectionAsync(); setFabOpen(open); }}
+                    style={{ paddingBottom: insets.bottom }}
+                    fabStyle={{ borderRadius: 20 }}
+                    actions={[
+                        { icon: 'folder-plus-outline', label: 'New folder', onPress: () => setIsNewDirVisible(true) },
+                        { icon: 'file-plus-outline', label: 'New file', onPress: () => setIsNewFileVisible(true) },
+                        { icon: 'upload', label: 'Upload', onPress: handlePickFile },
+                    ]}
+                />
             )}
-            <View style={styles.fabContainer}>
-                <FAB icon="folder-plus" style={[styles.fab, { backgroundColor: theme.colors.secondaryContainer }]} onPress={() => setIsNewDirVisible(true)} />
-                {isConfigured && (
-                    <FAB icon="file-plus" style={[styles.fab, { backgroundColor: theme.colors.primaryContainer }]} onPress={() => setIsNewFileVisible(true)} />
-                )}
-                <FAB icon="upload" style={[styles.fab, { backgroundColor: theme.colors.primaryContainer }]} onPress={handlePickFile} />
-            </View>
 
             <Portal>
-                <Menu
-                    visible={menuVisible}
-                    onDismiss={() => setMenuVisible(false)}
-                    anchor={menuAnchor}
-                >
-                    <Menu.Item
-                        onPress={() => {
-                            setMenuVisible(false);
-                            if (selectedItem) {
-                                setClipboard({ item: selectedItem, action: 'copy' });
-                                showToast(`${selectedItem.name} copied to clipboard`, 'info');
-                            }
-                        }}
-                        title="Copy"
-                        leadingIcon="content-copy"
-                    />
-                    <Menu.Item
-                        onPress={() => {
-                            setMenuVisible(false);
-                            if (selectedItem) {
-                                setClipboard({ item: selectedItem, action: 'move' });
-                                showToast(`Moving ${selectedItem.name}...`, 'info');
-                            }
-                        }}
-                        title="Move"
-                        leadingIcon="file-move-outline"
-                    />
-                    <Menu.Item
-                        onPress={() => { setMenuVisible(false); setIsRenameVisible(true); }}
-                        title="Rename"
-                        leadingIcon="cursor-text"
-                    />
-                    <Divider />
-                    <Menu.Item
-                        onPress={() => { setMenuVisible(false); setIsDeleteVisible(true); }}
-                        title="Delete"
-                        leadingIcon="delete-outline"
-                        titleStyle={{ color: theme.colors.error }}
-                    />
-                </Menu>
+                <ItemMenu
+                    ref={menuRef}
+                    entriesFor={menuEntries}
+                    onSelect={(key: string, item: any) => {
+                        setSelectedItem(item);
+                        if (key === 'copy') { setClipboard({ item, action: 'copy' }); showToast(`${item.name} copied: open a folder and paste`, 'info'); }
+                        else if (key === 'move') { setClipboard({ item, action: 'move' }); showToast(`Moving ${item.name}: open a folder and paste`, 'info'); }
+                        else if (key === 'rename') setIsRenameVisible(true);
+                        else setIsDeleteVisible(true);
+                    }}
+                />
 
                 <RenameDialog
                     visible={isRenameVisible}
@@ -649,45 +398,20 @@ export default function AdvancedFiles() {
                     initialValue={selectedItem?.name || ''}
                 />
 
-                <Dialog visible={isDeleteVisible} onDismiss={() => setIsDeleteVisible(false)} style={{ borderRadius: 28 }}>
-                    <Dialog.Icon icon="alert-circle-outline" color={theme.colors.error} />
-                    <Dialog.Title style={{ textAlign: 'center' }}>
-                        {selectedItem?.type === 'dir' ? 'Delete Directory?' : 'Delete File?'}
-                    </Dialog.Title>
-                    <Dialog.Content>
-                        <Text style={{ textAlign: 'center' }}>
-                            Are you sure you want to delete <Text style={{ fontWeight: 'bold' }}>{selectedItem?.name}</Text>?
-                            {selectedItem?.type === 'dir' ? '\n\nWARNING: This will recursively delete ALL files inside. This action cannot be undone.' : ' This action cannot be undone.'}
+                <ConfirmDialog
+                    visible={isDeleteVisible}
+                    destructive
+                    holdToConfirm={selectedItem?.type === 'dir'}
+                    title={selectedItem?.type === 'dir' ? 'Delete folder?' : 'Delete file?'}
+                    message={
+                        <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+                            <Em>{selectedItem?.name}</Em>{selectedItem?.type === 'dir' ? ' and everything inside it will be deleted.' : ' will be deleted.'}
                         </Text>
-                        {selectedItem?.type === 'dir' && (
-                            <Text variant="bodySmall" style={{ textAlign: 'center', marginTop: 16, color: theme.colors.error, fontWeight: 'bold', opacity: 0.8 }}>
-                                Long-press "Delete" to confirm recursive deletion
-                            </Text>
-                        )}
-                    </Dialog.Content>
-                    <Dialog.Actions>
-                        <Button onPress={() => setIsDeleteVisible(false)}>Cancel</Button>
-                        <View>
-                            <Button
-                                onPress={() => {
-                                    if (selectedItem?.type === 'dir') {
-                                        showToast('Long-press to confirm folder deletion', 'info');
-                                    } else {
-                                        handleDelete();
-                                    }
-                                }}
-                                onLongPress={() => {
-                                    if (selectedItem?.type === 'dir') {
-                                        handleDelete();
-                                    }
-                                }}
-                                textColor={theme.colors.error}
-                            >
-                                Delete
-                            </Button>
-                        </View>
-                    </Dialog.Actions>
-                </Dialog>
+                    }
+                    confirmLabel="Delete"
+                    onDismiss={() => setIsDeleteVisible(false)}
+                    onConfirm={handleDelete}
+                />
 
                 <NewMarkdownDialog
                     visible={isNewFileVisible}
@@ -722,6 +446,7 @@ export default function AdvancedFiles() {
 }
 
 const styles = StyleSheet.create({
+    clipboardBar: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 12 },
     container: { flex: 1 },
     itemCard: { paddingVertical: 12, paddingHorizontal: 16 },
     itemHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

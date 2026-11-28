@@ -2,7 +2,7 @@
   "expo": {
     "name": "Flux",
     "slug": "flux",
-    "version": "1.5.18",
+    "version": "2.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "flux",
@@ -16,7 +16,8 @@
       },
       "predictiveBackGestureEnabled": true,
       "package": "com.scientiac.flux",
-      "softwareKeyboardLayoutMode": "pan"
+      "softwareKeyboardLayoutMode": "resize",
+      "versionCode": 20000
     },
     "web": {
       "output": "static",
@@ -44,24 +45,24 @@
         {
           "android": {
             "minSdkVersion": 31,
-            "abiFilters": [
+            "buildArchs": [
               "arm64-v8a"
-            ]
+            ],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
           }
         }
       ],
       "expo-font",
-      "expo-image"
+      "expo-image",
+      "./plugins/withReleaseSigning"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
     "extra": {
-      "router": {},
-      "eas": {
-        "projectId": "89c551f5-358e-40ee-ab9e-d7357a1e7e5f"
-      }
+      "router": {}
     }
   }
 }

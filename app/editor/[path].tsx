@@ -1,22 +1,32 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import axios from 'axios';
-import { Buffer } from 'buffer';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Dimensions, FlatList, Keyboard, KeyboardAvoidingView, Linking, Text as RNText, TextInput as NativeTextInput, Platform, RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import React, { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, Dimensions, FlatList, Keyboard, Linking, Text as RNText, TextInput as NativeTextInput, Platform, RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { default as Markdown } from 'react-native-markdown-display';
-import { Appbar, Button, Dialog, IconButton, Text as PaperText, Portal, SegmentedButtons, Surface, TextInput, useTheme } from 'react-native-paper';
-import Animated, { Easing, useAnimatedKeyboard, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import { Button, Dialog, Text as PaperText, Portal, SegmentedButtons, Surface, useTheme } from 'react-native-paper';
+import TopBar from '../../components/TopBar';
+import ConfirmDialog, { Em } from '../../components/ConfirmDialog';
+import Field from '../../components/Field';
+import TabSwitcher from '../../components/TabSwitcher';
+import { FlashList } from '@shopify/flash-list';
+import AssetCard from '../../components/AssetCard';
+import ItemMenu, { type ItemMenuHandle, type MenuEntry } from '../../components/ItemMenu';
+import { AssetGridSkeleton, EditorSkeleton } from '../../components/Skeleton';
+import { classifyFile, isEditable, looksBinary, notEditableMessage } from '../../lib/file-types';
+import Animated, { useAnimatedKeyboard, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppContext } from '../../context/AppContext';
+import { clearAutosave, getAutosave, setAutosave } from '../../lib/autosave';
+import { blobUrl, encodePath, getToken, rawHeaders } from '../../lib/github';
+import { listDir, loadContent, moveFile, peekContent, putFile, putText, refresh, removeFile, useRepo } from '../../lib/repo-store';
+import FloatingToolbar from '../../components/expressive/FloatingToolbar';
+import SlidingTabContainer from '../../components/SlidingTabContainer';
 
 const { width } = Dimensions.get('window');
 const COLUMN_COUNT = 2;
@@ -24,27 +34,13 @@ const ASSET_SPACING = 12;
 const ASSET_CONTAINER_PADDING = 16;
 const ASSET_ITEM_WIDTH = (width - (ASSET_CONTAINER_PADDING * 2) - ASSET_SPACING) / COLUMN_COUNT;
 
-// Inline sliding tab container
-const SlidingTabContainer = ({ children, selectedIndex }: { children: React.ReactNode[]; selectedIndex: number }) => {
-    const translateX = useSharedValue(0);
-    useEffect(() => {
-        translateX.value = withTiming(-selectedIndex * width, {
-            duration: 300,
-            easing: Easing.bezier(0.25, 0.1, 0.25, 1),
-        });
-    }, [selectedIndex]);
-    const animatedStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }] }));
-    return (
-        <View style={{ flex: 1, overflow: 'hidden' }}>
-            <Animated.View style={[{ flexDirection: 'row', flex: 1 }, animatedStyle, { width: width * React.Children.count(children) }]}>
-                {React.Children.map(children, (child, i) => (
-                    <View key={i} style={{ width, flex: 1 }}>{child}</View>
-                ))}
-            </Animated.View>
-        </View>
-    );
-};
 
+
+const editorTabs = [
+    { value: 'edit', label: 'Edit', icon: 'pencil' },
+    { value: 'preview', label: 'Preview', icon: 'eye' },
+    { value: 'assets', label: 'Assets', icon: 'image-multiple' },
+];
 
 const formatBytes = (bytes: number, decimals = 2) => {
     if (!bytes || bytes === 0) return '0 Bytes';
@@ -69,13 +65,13 @@ const ImageNameDialog = ({ visible, onDismiss, onConfirm, initialValue, extensio
         <Dialog visible={visible} onDismiss={onDismiss}>
             <Dialog.Title>New Asset</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label="Filename"
                     value={localValue}
                     onChangeText={setLocalValue}
                     mode="flat"
                     autoFocus
-                    right={extension ? <TextInput.Affix text={'.' + extension} /> : null}
+                    right={extension ? <Field.Affix text={'.' + extension} /> : null}
                 />
                 {size ? (
                     <PaperText variant="bodySmall" style={{ marginTop: 8, opacity: 0.6, textAlign: 'right' }}>
@@ -137,7 +133,7 @@ const LinkMentionDialog = ({ visible, onDismiss, onConfirm }: { visible: boolean
                     ]}
                     style={{ marginBottom: 16 }}
                 />
-                <TextInput
+                <Field
                     label="URL"
                     value={url}
                     onChangeText={setUrl}
@@ -146,7 +142,7 @@ const LinkMentionDialog = ({ visible, onDismiss, onConfirm }: { visible: boolean
                     autoCapitalize="none"
                     keyboardType="url"
                 />
-                <TextInput
+                <Field
                     label="Display Text"
                     value={text}
                     onChangeText={setText}
@@ -197,7 +193,7 @@ const CommitDialog = ({ visible, onDismiss, onPublish, initialMsg, isDraft, init
         <Dialog visible={visible} onDismiss={onDismiss} style={{ borderRadius: 28 }}>
             <Dialog.Title>Publish to GitHub</Dialog.Title>
             <Dialog.Content>
-                <TextInput
+                <Field
                     label="Commit Message"
                     value={localMsg}
                     onChangeText={setLocalMsg}
@@ -250,373 +246,128 @@ const MemoizedMarkdownImage = React.memo(({ uri, headers, alt, theme }: any) => 
         JSON.stringify(prev.headers) === JSON.stringify(next.headers);
 });
 
-const SkeletonItem = memo(({ isGrid }: { isGrid?: boolean }) => {
-    const theme = useTheme();
-    const opacity = useSharedValue(0.1);
 
-    useEffect(() => {
-        opacity.value = withRepeat(
-            withSequence(
-                withTiming(0.25, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
-                withTiming(0.1, { duration: 1000, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-        );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-        opacity: opacity.value,
-    }));
-
-    if (isGrid) {
-        return (
-            <Animated.View style={[animatedStyle, { width: ASSET_ITEM_WIDTH, height: ASSET_ITEM_WIDTH * (0.8 + Math.random() * 0.6), marginVertical: 6, borderRadius: 16, backgroundColor: theme.colors.onSurfaceVariant }]} />
-        );
-    }
-
-    return (
-        <Surface elevation={1} style={{ borderRadius: 16, overflow: 'hidden', marginVertical: 4, marginHorizontal: 0, backgroundColor: theme.colors.surface }}>
-            <View style={{ padding: 16, height: 76, justifyContent: 'center' }}>
-                <Animated.View style={[animatedStyle, { height: 18, width: '70%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4, marginBottom: 12 }]} />
-                <Animated.View style={[animatedStyle, { height: 12, width: '30%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-            </View>
-        </Surface>
-    );
-});
-
-const FullEditorSkeleton = memo(() => {
-    const theme = useTheme();
-    const opacity = useSharedValue(0.1);
-
-    useEffect(() => {
-        opacity.value = withRepeat(
-            withSequence(
-                withTiming(0.25, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
-                withTiming(0.1, { duration: 1000, easing: Easing.inOut(Easing.ease) })
-            ),
-            -1,
-            true
-        );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-        opacity: opacity.value,
-    }));
-
-    return (
-        <View style={{ flex: 1, padding: 24, backgroundColor: theme.colors.background }}>
-            <Animated.View style={[animatedStyle, { height: 32, width: '60%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 8, marginBottom: 24 }]} />
-            <View style={{ gap: 12 }}>
-                <Animated.View style={[animatedStyle, { height: 16, width: '100%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '90%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '95%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <View style={{ height: 12 }} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '100%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '85%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '98%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-                <View style={{ height: 12 }} />
-                <Animated.View style={[animatedStyle, { height: 16, width: '40%', backgroundColor: theme.colors.onSurfaceVariant, borderRadius: 4 }]} />
-            </View>
-        </View>
-    );
-});
-
-const ListingSkeleton = memo(({ isGrid }: { isGrid?: boolean }) => {
-    const items = Array.from({ length: isGrid ? 12 : 8 });
-    if (isGrid) {
-        return (
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: ASSET_CONTAINER_PADDING }}>
-                <View style={{ width: ASSET_ITEM_WIDTH }}>
-                    {Array.from({ length: 4 }).map((_, i) => <SkeletonItem key={i} isGrid />)}
-                </View>
-                <View style={{ width: ASSET_ITEM_WIDTH }}>
-                    {Array.from({ length: 4 }).map((_, i) => <SkeletonItem key={i * 2 + 1} isGrid />)}
-                </View>
-            </View>
-        );
-    }
-    return (
-        <View style={{ paddingHorizontal: 0, width: '100%' }}>
-            {items.map((_, i) => <SkeletonItem key={i} />)}
-        </View>
-    );
-});
-
-// Sub-component for Asset Item
-const getAssetIcon = (filename: string) => {
-    const ext = filename.split('.').pop()?.toLowerCase();
-    switch (ext) {
-        // Video
-        case 'mp4': case 'm4v': case 'mov': case 'avi': case 'wmv': case 'flv': case 'mkv': case 'webm':
-            return 'movie-open';
-        // Audio
-        case 'mp3': case 'wav': case 'ogg': case 'm4a': case 'aac': case 'flac':
-            return 'music';
-        // Documents
-        case 'pdf':
-            return 'file-pdf-box';
-        case 'doc': case 'docx':
-            return 'file-word';
-        case 'xls': case 'xlsx':
-            return 'file-excel';
-        case 'ppt': case 'pptx':
-            return 'file-powerpoint';
-        case 'txt': case 'md':
-            return 'file-document';
-        case 'zip': case 'rar': case '7z': case 'tar': case 'gz':
-            return 'zip-box';
-        default:
-            return 'file-question';
-    }
-};
-
-const AssetItem = memo(({ item, headers, onInsert, onRename, onDelete }: { item: any, headers: any, onInsert: () => void, onRename: () => void, onDelete: () => void }) => {
-    const theme = useTheme();
-    const [aspectRatio, setAspectRatio] = useState<number>(1); // Default to square until loaded
-
-    const isImage = item.name.match(/\.(jpg|jpeg|png|gif|webp)$/i);
-    const icon = getAssetIcon(item.name);
-
-    return (
-        <View style={[styles.assetCard, { backgroundColor: theme.colors.surfaceVariant, opacity: item.isPending ? 0.6 : 1 }]}>
-            <TouchableOpacity onPress={onInsert} style={styles.assetThumbContainer}>
-                {isImage ? (
-                    <Image
-                        source={{ uri: item.download_url, headers }}
-                        style={[styles.assetImage, { aspectRatio }]}
-                        contentFit="cover"
-                        cachePolicy="disk"
-                        onLoad={(e) => {
-                            if (e.source.width && e.source.height) {
-                                setAspectRatio(e.source.width / e.source.height);
-                            }
-                        }}
-                    />
-                ) : (
-                    <View style={[styles.assetIconPlaceholder, { aspectRatio: 1, backgroundColor: theme.colors.surfaceVariant }]}>
-                        <MaterialCommunityIcons name={icon as any} size={48} color={theme.colors.onSurfaceVariant} />
-                    </View>
-                )}
-                <View style={styles.assetOverlay}>
-                    <IconButton
-                        icon="cursor-text"
-                        iconColor="white"
-                        size={18}
-                        onPress={onRename}
-                        style={{ backgroundColor: 'rgba(0,0,0,0.3)', margin: 2 }}
-                    />
-                    <IconButton
-                        icon="delete"
-                        iconColor={theme.colors.error}
-                        size={18}
-                        onPress={onDelete}
-                        style={{ backgroundColor: 'rgba(0,0,0,0.3)', margin: 2 }}
-                    />
-                </View>
-            </TouchableOpacity>
-            <View style={{ backgroundColor: theme.colors.surface, padding: 4 }}>
-                <PaperText variant="bodySmall" numberOfLines={1} style={styles.assetCardName}>{item.name}</PaperText>
-            </View>
-        </View>
-    );
-});
 
 // Sub-component for Assets Manager
 const AssetsManager = ({ repoPath, staticDir, assetsDir, onInsert }: { repoPath: string | null, staticDir: string, assetsDir: string, onInsert: (item: any) => void }) => {
-    const { config, assetCache, setRepoAssetCache, showToast } = useAppContext();
-    const [isLoading, setIsLoading] = useState(false);
-    const [githubToken, setGithubToken] = useState<string | null>(null);
+    const { config } = useAppContext();
     const [deleteConfirmVisible, setDeleteConfirmVisible] = useState(false);
     const [renameVisible, setRenameVisible] = useState(false);
     const [selectedAsset, setSelectedAsset] = useState<any>(null);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+    const [githubToken, setGithubToken] = useState<string | null>(null);
     const theme = useTheme();
 
     const repoConfig = repoPath ? config.repoConfigs[repoPath] : null;
-    const [fetchError, setFetchError] = useState<string | null>(null);
-    const assets = repoPath ? (assetCache[repoPath] || []) : [];
+    const snap = useRepo(repoPath);
+    const fullPath = [
+        repoConfig && repoConfig.useStaticFolder !== false ? staticDir.replace(/^\/+|\/+$/g, '') : '',
+        assetsDir.replace(/^\/+|\/+$/g, ''),
+    ].filter(Boolean).join('/');
+    // Straight from the local tree: no network round trip to show the grid.
+    const assets = useMemo(() => (snap ? listDir(snap, fullPath).filter(i => !i._isDir) : []), [snap, fullPath]);
+    const isLoading = !!snap && !snap.hasData;
+    const assetMenuRef = useRef<ItemMenuHandle<any>>(null);
+    const assetMenuEntries = useCallback((): MenuEntry[] => [
+        { key: 'rename', title: 'Rename', icon: 'cursor-text' },
+        { key: 'delete', title: 'Delete', icon: 'delete-outline', destructive: true },
+    ], []);
 
     useEffect(() => {
-        SecureStore.getItemAsync('github_access_token').then(setGithubToken);
+        getToken().then(setGithubToken);
     }, []);
 
-    const fetchAssets = useCallback(async (silent = false) => {
+    const fetchAssets = useCallback(async () => {
         if (!repoPath) return;
-        if (!silent && assets.length === 0) setIsLoading(true);
-        setFetchError(null);
+        setIsRefreshing(true);
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const cleanStatic = repoConfig && repoConfig.useStaticFolder !== false ? staticDir.replace(/^\/+|\/+$/g, '') : '';
-            const cleanAssets = assetsDir.replace(/^\/+|\/+$/g, '');
-            const fullPath = [cleanStatic, cleanAssets].filter(Boolean).join('/');
-
-            const response = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${fullPath}`, {
-                headers: {
-                    Authorization: `token ${token}`,
-                    'Cache-Control': 'no-cache'
-                }
-            });
-
-            if (!Array.isArray(response.data)) {
-                throw new Error('Path is not a directory');
-            }
-
-            const allFiles = response.data.filter((f: any) => f.type === 'file');
-            await setRepoAssetCache(repoPath, allFiles);
-        } catch (e: any) {
-            console.error('[Assets] Fetch failed', e.message);
-            setFetchError(e.response?.status === 404 ? 'Directory not found' : (e.message || 'Fetch failed'));
+            await refresh(repoPath, { force: true });
         } finally {
-            setIsLoading(false);
+            setIsRefreshing(false);
         }
-    }, [repoPath, repoConfig?.useStaticFolder, staticDir, assetsDir, setRepoAssetCache]);
+    }, [repoPath]);
 
-    useEffect(() => {
-        if (repoPath) {
-            // Clear current view if repo/path changes radically
-            setRepoAssetCache(repoPath, []);
-            fetchAssets();
-        }
-    }, [repoPath, repoConfig?.useStaticFolder, staticDir, assetsDir]);
-
-    const handleDelete = async () => {
+    const handleDelete = () => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        if (!selectedAsset || !repoPath) return;
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${selectedAsset.path}`, {
-                headers: { Authorization: `token ${token}` },
-                data: {
-                    message: `fix!(assets): deleted ${selectedAsset.name}`,
-                    sha: selectedAsset.sha
-                }
-            });
-            const updatedAssets = assets.filter(a => a.path !== selectedAsset.path);
-            await setRepoAssetCache(repoPath, updatedAssets);
-        } catch (e: any) {
-            console.error('[Assets] Delete failed', e.response?.data || e.message);
-        } finally {
-            setDeleteConfirmVisible(false);
-            setSelectedAsset(null);
+        if (selectedAsset && repoPath) {
+            removeFile(repoPath, selectedAsset.path, `fix!(assets): deleted ${selectedAsset.name}`);
         }
+        setDeleteConfirmVisible(false);
+        setSelectedAsset(null);
     };
 
-    const handleRename = useCallback(async (newName: string) => {
-        if (!selectedAsset || !newName || !repoPath || !repoConfig) return;
+    const handleRename = useCallback((newName: string) => {
+        if (!selectedAsset || !newName || !repoPath) return;
         const ext = selectedAsset.name.split('.').pop();
         const cleanName = newName.includes('.') ? newName : `${newName}.${ext}`;
-
-        const oldAsset = { ...selectedAsset };
-        const previousAssets = [...assets];
-        const parentDir = oldAsset.path.includes('/') ? oldAsset.path.substring(0, oldAsset.path.lastIndexOf('/')) : '';
+        const parentDir = selectedAsset.path.includes('/') ? selectedAsset.path.substring(0, selectedAsset.path.lastIndexOf('/')) : '';
         const newPath = parentDir ? `${parentDir}/${cleanName}`.replace(/\/+/g, '/') : cleanName;
-
-        // Optimistically update UI
-        const optimisticAssets = assets.map(a => a.path === oldAsset.path ? { ...a, name: cleanName, path: newPath } : a);
-        setRepoAssetCache(repoPath, optimisticAssets);
-        setRenameVisible(false);
-
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const contentResponse = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${oldAsset.path}`, {
-                headers: { Authorization: `token ${token}` }
-            });
-            await axios.put(`https://api.github.com/repos/${repoPath}/contents/${newPath}`, {
-                message: `fix!(assets): renamed ${oldAsset.name} to ${cleanName}`,
-                content: contentResponse.data.content,
-            }, {
-                headers: { Authorization: `token ${token}` }
-            });
-            await axios.delete(`https://api.github.com/repos/${repoPath}/contents/${oldAsset.path}`, {
-                headers: { Authorization: `token ${token}` },
-                data: {
-                    message: `fix!(assets): cleaned up after rename ${oldAsset.name} to ${cleanName}`,
-                    sha: oldAsset.sha
-                }
-            });
-            await setRepoAssetCache(repoPath, optimisticAssets);
-        } catch (e: any) {
-            console.error('[Assets] Rename failed', e.response?.data || e.message);
-            // Revert on failure
-            setRepoAssetCache(repoPath, previousAssets);
-            showToast(`Rename failed: ${e.message}`, 'error');
-        } finally {
-            setSelectedAsset(null);
+        if (newPath !== selectedAsset.path) {
+            moveFile(repoPath, selectedAsset.path, newPath, `fix!(assets): renamed ${selectedAsset.name} to ${cleanName}`);
         }
-    }, [selectedAsset, repoPath, repoConfig, assets, staticDir, assetsDir, setRepoAssetCache]);
+        setRenameVisible(false);
+        setSelectedAsset(null);
+    }, [selectedAsset, repoPath]);
 
     if (isLoading && assets.length === 0) {
         return (
             <ScrollView contentContainerStyle={styles.assetsGrid}>
-                <ListingSkeleton isGrid />
+                <AssetGridSkeleton />
             </ScrollView>
         );
     }
 
-    if (fetchError || assets.length === 0) {
+    if (assets.length === 0) {
         return (
             <View style={styles.center}>
                 <PaperText style={{ color: theme.colors.onSurfaceVariant, marginBottom: 8 }}>
-                    {fetchError || `No assets found in ${[staticDir, assetsDir].filter(Boolean).join('/') || 'root'}`}
+                    {`No assets found in ${[staticDir, assetsDir].filter(Boolean).join('/') || 'root'}`}
                 </PaperText>
                 <Button mode="text" onPress={() => fetchAssets()} icon="refresh">Refresh</Button>
             </View>
         );
     }
 
-    const headers = githubToken ? { Authorization: `token ${githubToken}` } : undefined;
+    const headers = rawHeaders(githubToken);
 
     return (
         <View style={{ flex: 1 }}>
-            <FlatList
+            <FlashList
+                masonry
+                numColumns={2}
                 data={assets}
                 keyExtractor={(item) => item.path}
-                contentContainerStyle={styles.assetsGrid}
+                contentContainerStyle={{ paddingHorizontal: 11, paddingTop: 0, paddingBottom: 100 }}
                 refreshControl={
                     <RefreshControl
-                        refreshing={isLoading}
+                        refreshing={isRefreshing}
                         onRefresh={() => fetchAssets()}
                         colors={[theme.colors.primary]}
                         progressBackgroundColor={theme.colors.surface}
                     />
                 }
-                renderItem={null}
                 ListHeaderComponent={
-                    assets.length > 0 ? (
-                        <View style={styles.assetRow}>
-                            <View style={styles.assetColumn}>
-                                {assets.filter((_, i) => i % 2 === 0).map(item => (
-                                    <AssetItem
-                                        key={item.path}
-                                        item={item}
-                                        headers={headers}
-                                        onInsert={() => onInsert(item)}
-                                        onRename={() => { setSelectedAsset(item); setRenameVisible(true); }}
-                                        onDelete={() => { setSelectedAsset(item); setDeleteConfirmVisible(true); }}
-                                    />
-                                ))}
-                                {isLoading && [1, 2, 3].map(i => <SkeletonItem key={`sk1-${i}`} isGrid />)}
-                            </View>
-                            <View style={styles.assetColumn}>
-                                {assets.filter((_, i) => i % 2 !== 0).map(item => (
-                                    <AssetItem
-                                        key={item.path}
-                                        item={item}
-                                        headers={headers}
-                                        onInsert={() => onInsert(item)}
-                                        onRename={() => { setSelectedAsset(item); setRenameVisible(true); }}
-                                        onDelete={() => { setSelectedAsset(item); setDeleteConfirmVisible(true); }}
-                                    />
-                                ))}
-                                {isLoading && (assets.length % 2 !== 0 ? [1, 2, 3, 4] : [1, 2, 3]).map(i => <SkeletonItem key={`sk2-${i}`} isGrid />)}
-                            </View>
-                        </View>
-                    ) : null
+                    <PaperText variant="labelMedium" style={{ color: theme.colors.onSurfaceVariant, marginHorizontal: 6, marginBottom: 4 }}>
+                        Tap to insert into the post
+                    </PaperText>
                 }
-                ListFooterComponent={null}
+                renderItem={({ item }) => (
+                    <AssetCard
+                        name={item.name}
+                        cacheKey={item.sha}
+                        source={item.download_url ? { uri: item.download_url, headers: item.download_url.startsWith('https://api.github.com') ? headers : undefined } : undefined}
+                        size={item.size}
+                        pending={item.isPending}
+                        onPress={() => { Haptics.selectionAsync(); onInsert(item); }}
+                        onMenu={(e) => {
+                            Haptics.selectionAsync();
+                            assetMenuRef.current?.open({ x: e.nativeEvent.pageX, y: e.nativeEvent.pageY }, item);
+                        }}
+                    />
+                )}
                 ListEmptyComponent={
                     isLoading ? (
-                        <ListingSkeleton isGrid />
+                        <AssetGridSkeleton />
                     ) : (
                         <View style={styles.emptyState}>
                             <PaperText style={{ opacity: 0.5 }}>No assets found</PaperText>
@@ -626,10 +377,19 @@ const AssetsManager = ({ repoPath, staticDir, assetsDir, onInsert }: { repoPath:
             />
 
             < Portal >
+                <ItemMenu
+                    ref={assetMenuRef}
+                    entriesFor={assetMenuEntries}
+                    onSelect={(key: string, item: any) => {
+                        setSelectedAsset(item);
+                        if (key === 'rename') setRenameVisible(true);
+                        else setDeleteConfirmVisible(true);
+                    }}
+                />
                 <Dialog visible={renameVisible} onDismiss={() => setRenameVisible(false)}>
                     <Dialog.Title>Rename Asset</Dialog.Title>
                     <Dialog.Content>
-                        <TextInput
+                        <Field
                             label="New Name"
                             defaultValue={selectedAsset?.name.split('.')[0]}
                             onSubmitEditing={(e) => handleRename(e.nativeEvent.text)}
@@ -642,16 +402,15 @@ const AssetsManager = ({ repoPath, staticDir, assetsDir, onInsert }: { repoPath:
                     </Dialog.Actions>
                 </Dialog>
 
-                <Dialog visible={deleteConfirmVisible} onDismiss={() => setDeleteConfirmVisible(false)} style={{ borderRadius: 28 }}>
-                    <Dialog.Title>Delete Asset?</Dialog.Title>
-                    <Dialog.Content>
-                        <PaperText variant="bodyMedium">Are you sure you want to delete '{selectedAsset?.name}'? This cannot be undone and may break existing posts.</PaperText>
-                    </Dialog.Content>
-                    <Dialog.Actions>
-                        <Button onPress={() => setDeleteConfirmVisible(false)}>Cancel</Button>
-                        <Button onPress={handleDelete} textColor={theme.colors.error}>Delete</Button>
-                    </Dialog.Actions>
-                </Dialog>
+                <ConfirmDialog
+                    visible={deleteConfirmVisible}
+                    destructive
+                    title="Delete asset?"
+                    message={<PaperText variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}><Em>{selectedAsset?.name}</Em> will be deleted. Posts using it will show a broken image.</PaperText>}
+                    confirmLabel="Delete"
+                    onDismiss={() => setDeleteConfirmVisible(false)}
+                    onConfirm={handleDelete}
+                />
             </Portal >
         </View >
     );
@@ -663,25 +422,59 @@ export default function Editor() {
     const isNew = isNewParam === 'true';
     const decodedPath = decodeURIComponent(path as string);
     const isLocalDraft = decodedPath.startsWith('draft_');
+    const fileName = decodedPath.split('/').pop() || decodedPath;
+    // Drafts are always markdown. Other text files get a plain editor: no preview, assets or drafts.
+    const fileKind = isLocalDraft ? 'markdown' : classifyFile(decodedPath);
+    const isMarkdown = fileKind === 'markdown';
     const draftId = isLocalDraft ? decodedPath.replace('draft_', '') : null;
 
-    const { config, localDrafts, saveDraft, deleteDraft, setRepoAssetCache, assetCache, showToast } = useAppContext();
+    const { config, localDrafts, saveDraft, deleteDraft, showToast } = useAppContext();
     const theme = useTheme();
     const router = useRouter();
 
     const repoPath = (repoParam as string) || config.repo;
     const repoConfig = repoPath ? config.repoConfigs[repoPath] : null;
 
-    const [content, setContent] = useState('');
-    const [title, setTitle] = useState((titleParam as string) || decodedPath.split('/').pop()?.replace('.md', '') || '');
-    const [isLoading, setIsLoading] = useState(!isNew);
-    const [isSaving, setIsSaving] = useState(false);
-    const [sha, setSha] = useState<string | null>(null);
+    const autosaveKey = `${repoPath}::${decodedPath}`;
+    const draft = isLocalDraft ? localDrafts.find(d => d.id === draftId) : undefined;
+
+    // Everything needed for the first frame comes from local caches, synchronously.
+    const [initial] = useState(() => {
+        if (isLocalDraft) return { content: draft?.content ?? '', title: draft?.title, loaded: true, remote: undefined as { content: string; sha?: string } | undefined };
+        const autosaved = getAutosave(autosaveKey);
+        if (isNew) {
+            let template = repoConfig?.postTemplate || "---\ntitle: {{title}}\ndate: {{date}}\ndraft: true\n---\n\n";
+            const now = new Date();
+            template = template.replace(/{{title}}/g, (titleParam as string) || '')
+                .replace(/{{date}}/g, now.toISOString().split('T')[0])
+                .replace(/{{time}}/g, now.toLocaleTimeString('en-GB', { hour12: false }));
+            return { content: autosaved ?? template, title: undefined, loaded: true, remote: { content: template } };
+        }
+        const cached = repoPath ? peekContent(repoPath, decodedPath) : null;
+        return {
+            content: autosaved ?? cached?.content ?? '',
+            title: undefined,
+            loaded: autosaved !== null || cached !== null,
+            remote: cached ? { content: cached.content, sha: cached.sha } : undefined,
+        };
+    });
+
+    const [content, setContent] = useState(initial.content);
+    const [title, setTitle] = useState(initial.title || (titleParam as string) || decodedPath.split('/').pop()?.replace('.md', '') || '');
+    const [isLoading, setIsLoading] = useState(!initial.loaded);
     const [selection, setSelection] = useState({ start: 0, end: 0 });
+    // The remote version this editor is based on; edits are "unsaved" relative to it.
+    const remoteRef = useRef<{ content: string; sha?: string }>(initial.remote ?? { content: '' });
+    const initialDraftRef = useRef(draft);
+    const contentRef = useRef(content);
+    useEffect(() => {
+        contentRef.current = content;
+    }, [content]);
 
     // Mode: 'edit' | 'preview' | 'assets'
     const [mode, setMode] = useState('edit');
     const editorSelectedIndex = ['edit', 'preview', 'assets'].indexOf(mode);
+    const tabIndex = useSharedValue(0);
 
     // Snapshot content for preview to avoid re-renders on every keystroke
     const [previewContent, setPreviewContent] = useState('');
@@ -695,23 +488,64 @@ export default function Editor() {
     const [pickedAssetType, setPickedAssetType] = useState<'image' | 'video' | 'file'>('image');
     const [isAssetTypeVisible, setIsAssetTypeVisible] = useState(false);
     const [isImageNameVisible, setIsImageNameVisible] = useState(false);
-    const [isUploading, setIsUploading] = useState(false);
 
     // Commit UI states
     const [isCommitModalVisible, setIsCommitModalVisible] = useState(false);
     const [isLinkModalVisible, setIsLinkModalVisible] = useState(false);
 
     const [githubToken, setGithubToken] = useState<string | null>(null);
-    const keyboard = useAnimatedKeyboard();
-    const { height: screenHeight } = Dimensions.get('window');
+    const snap = useRepo(repoPath);
+    // The app draws edge-to-edge: tell Reanimated the bars are translucent, otherwise it toggles the
+    // window's system-bar fitting on mount/unmount and the whole screen jerks down and back up.
+    const keyboard = useAnimatedKeyboard({ isStatusBarTranslucentAndroid: true, isNavigationBarTranslucentAndroid: true });
+    const insets = useSafeAreaInsets();
+    // Keep the editor above the keyboard (edge-to-edge: the window itself never resizes).
+    const keyboardPadding = useAnimatedStyle(() => ({ paddingBottom: Math.max(keyboard.height.value, insets.bottom) }));
 
-    const inputRef = useRef<NativeTextInput>(null);
+    const inputRef = useRef<React.ComponentRef<typeof NativeTextInput>>(null);
 
-    const AUTOSAVE_KEY = `flux_draft_${decodedPath}`;
+    // Keyboard dismissed (back button/gesture): drop focus like a notes app does, so the
+    // next tap is a fresh focus that places the cursor exactly where you touch.
+    useEffect(() => {
+        const sub = Keyboard.addListener('keyboardDidHide', () => inputRef.current?.blur());
+        return () => sub.remove();
+    }, []);
+
+    // Keep the cursor above the keyboard. Android decides whether the cursor is visible when the
+    // input gains focus, i.e. before the keyboard has opened and shrunk the viewport, so a tap near
+    // the bottom of a long post ends up under the keyboard. Once the keyboard is up, measure where
+    // the cursor is (an invisible Text with the same width/font, holding the text before the cursor)
+    // and scroll just enough to put it a couple of lines above the keyboard.
+    const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+    const scrollY = useRef(0);
+    const viewportH = useRef(0);
+    const selectionRef = useRef(selection);
+    useEffect(() => {
+        selectionRef.current = selection;
+    }, [selection]);
+    const [caretProbe, setCaretProbe] = useState<string | null>(null);
+    useEffect(() => {
+        const sub = Keyboard.addListener('keyboardDidShow', () => {
+            setCaretProbe(contentRef.current.slice(0, selectionRef.current.end));
+        });
+        return () => sub.remove();
+    }, []);
+    const onCaretMeasured = useCallback((textHeight: number) => {
+        setCaretProbe(null);
+        const LINE = 28;
+        const caretBottom = 24 + textHeight; // paddingTop + text above (and including) the cursor line
+        const top = scrollY.current;
+        const bottom = top + viewportH.current;
+        if (caretBottom + LINE * 2 > bottom) {
+            scrollRef.current?.scrollTo({ y: caretBottom + LINE * 2 - viewportH.current, animated: true });
+        } else if (caretBottom - LINE < top) {
+            scrollRef.current?.scrollTo({ y: Math.max(0, caretBottom - LINE * 3), animated: true });
+        }
+    }, []);
 
     // Load Token for Image Rendering
     useEffect(() => {
-        SecureStore.getItemAsync('github_access_token').then(setGithubToken);
+        getToken().then(setGithubToken);
         // Ensure keyboard is dismissed when leaving editor
         return () => Keyboard.dismiss();
     }, []);
@@ -847,44 +681,9 @@ export default function Editor() {
         },
     }), [theme]);
 
-    const pillStyles = useMemo(() => StyleSheet.create({
-        pillToolbar: {
-            position: 'absolute',
-            top: 8,
-            right: 16,
-            flexDirection: 'row',
-            alignItems: 'center',
-            backgroundColor: theme.colors.secondaryContainer,
-            borderRadius: 32,
-            paddingHorizontal: 4,
-            paddingVertical: 2,
-            borderWidth: 1,
-            borderColor: theme.colors.outlineVariant,
-            shadowColor: '#000',
-            shadowOffset: { width: 0, height: 2 },
-            shadowOpacity: 0.1,
-            shadowRadius: 4,
-            elevation: 4,
-            zIndex: 100,
-        },
-        pillItem: {
-            margin: 0,
-            backgroundColor: 'transparent',
-        },
-        pillDivider: {
-            width: 1,
-            height: 16,
-            backgroundColor: theme.colors.outlineVariant,
-            marginHorizontal: 0,
-            opacity: 0.5,
-        },
-    }), [theme]);
-
     // Stabilize headers for image rendering to prevent refetches
-    const imageHeaders = useMemo(() => githubToken ? {
-        'Authorization': `Bearer ${githubToken}`,
-        'Accept': 'application/vnd.github.v3.raw',
-    } : undefined, [githubToken]);
+    const imageHeaders = useMemo(() => rawHeaders(githubToken), [githubToken]);
+    const entries = snap?.entries;
 
     // Custom Render Rules to fix Image "key" crash and handle Auth
     const renderRules = useMemo(() => {
@@ -943,7 +742,12 @@ export default function Editor() {
                     // If it already starts with staticPath, it's a full path, keep it.
                 }
 
-                uri = `https://api.github.com/repos/${repoPath}/contents/${targetPath.replace(/\/+/g, '/')}`;
+                targetPath = targetPath.replace(/\/+/g, '/');
+                // Prefer the local copy of a just-uploaded asset, then the content-addressed blob URL
+                // (cached on disk forever), and fall back to the contents API.
+                const entry = entries?.get(targetPath);
+                uri = entry?.localUri
+                    ?? (entry && !entry.sha.startsWith('pending-') ? blobUrl(repoPath, entry.sha) : `https://api.github.com/repos/${repoPath}/contents/${encodePath(targetPath)}`);
             }
 
             return (
@@ -956,17 +760,19 @@ export default function Editor() {
                 />
             );
         },
-        softbreak: (node: any, children: any, parent: any, styles: any) => {
-            return <PaperText key={node.key}> </PaperText>;
+        // Plain RN Text (not Paper's) so bold/italic/colour inherit from the parent
+        // strong/em/heading Text instead of being reset to the theme's default weight.
+        softbreak: (node: any, children: any, parent: any, styles: any, inheritedStyles: any = {}) => {
+            return <RNText key={node.key} style={inheritedStyles}> </RNText>;
         },
-        text: (node: any, children: any, parent: any, styles: any) => {
+        text: (node: any, children: any, parent: any, styles: any, inheritedStyles: any = {}) => {
             const content = node.content;
 
             // Split into parts to handle stateful handwriting and custom markers
             const parts = content.split(/(\[\[HW_[SE]\]\]|\[\[(?:LIKE|REPLY):.*?\]\])/g);
 
             return (
-                <PaperText key={node.key}>
+                <RNText key={node.key} style={[inheritedStyles, styles.text]}>
                     {parts.map((part: string, i: number) => {
                         if (part === '[[HW_S]]') {
                             hwState.active = true;
@@ -981,10 +787,10 @@ export default function Editor() {
                         if (likeMatch) {
                             const [url, label] = [likeMatch[1], likeMatch[2]];
                             return (
-                                <PaperText key={i} onPress={() => Linking.openURL(url)} style={hwState.active ? styles.handwriting : undefined}>
+                                <RNText key={i} onPress={() => Linking.openURL(url)} style={hwState.active ? styles.handwriting : undefined}>
                                     <MaterialCommunityIcons name="heart" size={16} color={theme.colors.error} />
-                                    <PaperText style={styles.link}>{' '}{label}</PaperText>
-                                </PaperText>
+                                    <RNText style={styles.link}>{' '}{label}</RNText>
+                                </RNText>
                             );
                         }
 
@@ -992,198 +798,149 @@ export default function Editor() {
                         if (replyMatch) {
                             const [url, label] = [replyMatch[1], replyMatch[2]];
                             return (
-                                <PaperText key={i} onPress={() => Linking.openURL(url)} style={hwState.active ? styles.handwriting : undefined}>
+                                <RNText key={i} onPress={() => Linking.openURL(url)} style={hwState.active ? styles.handwriting : undefined}>
                                     <MaterialCommunityIcons name="reply" size={16} color={theme.colors.primary} />
-                                    <PaperText style={styles.link}>{' '}{label}</PaperText>
-                                </PaperText>
+                                    <RNText style={styles.link}>{' '}{label}</RNText>
+                                </RNText>
                             );
                         }
 
-                        return <PaperText key={i} style={hwState.active ? styles.handwriting : undefined}>{part}</PaperText>;
+                        return <RNText key={i} style={hwState.active ? styles.handwriting : undefined}>{part}</RNText>;
                     })}
-                </PaperText>
+                </RNText>
             );
         },
         };
-    }, [repoPath, repoConfig, imageHeaders, theme]);
+    }, [repoPath, repoConfig, imageHeaders, theme, entries, markdownStyle]);
 
 
-    const fetchFile = async () => {
-        if (isLocalDraft && draftId) {
-            const draft = localDrafts.find(d => d.id === draftId);
-            if (draft) {
-                setContent(draft.content);
-                setTitle(draft.title);
-            }
-            setIsLoading(false);
-            return;
-        }
-
-        if (!repoPath) return;
-
-        if (isNew) {
-            const draft = await AsyncStorage.getItem(AUTOSAVE_KEY);
-            if (draft) {
-                setContent(draft);
-            } else {
-                let template = repoConfig?.postTemplate || "---\ntitle: {{title}}\ndate: {{date}}\ndraft: true\n---\n\n";
-                const date = new Date().toISOString().split('T')[0];
-                const time = new Date().toLocaleTimeString('en-GB', { hour12: false });
-                template = template.replace(/{{title}}/g, title)
-                    .replace(/{{date}}/g, date)
-                    .replace(/{{time}}/g, time);
-                setContent(template);
-            }
-            setIsLoading(false);
-            return;
-        }
-        setIsLoading(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            const response = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${decodedPath}`, {
-                headers: {
-                    Authorization: `token ${token}`,
-                    'Cache-Control': 'no-cache'
-                }
-            });
-            const rawContent = Buffer.from(response.data.content, 'base64').toString('utf8');
-            const draft = await AsyncStorage.getItem(AUTOSAVE_KEY);
-            setContent(draft || rawContent);
-            setSha(response.data.sha);
-        } catch (e) {
-            console.error('[Editor] Fetch failed', e);
-        } finally {
-            setIsLoading(false);
-        }
-    };
+    const leaveNotEditable = useCallback((message: string) => {
+        showToast(message, 'info');
+        if (router.canGoBack()) router.back();
+    }, [showToast, router]);
 
     useEffect(() => {
-        fetchFile();
-    }, [path]);
+        if (!isEditable(fileKind)) leaveNotEditable(notEditableMessage(fileKind, fileName));
+        else if (!isLoading && looksBinary(contentRef.current)) leaveNotEditable(notEditableMessage('binary', fileName));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isLoading]);
 
+    // Content not cached yet: fetch it once (then it's cached for good). Also sync the tree.
     useEffect(() => {
-        if (!content || isLoading) return;
-        const timer = setTimeout(async () => {
-            await AsyncStorage.setItem(AUTOSAVE_KEY, content);
-        }, 2000);
+        if (isLocalDraft || isNew || !repoPath) return;
+        refresh(repoPath, { contentDir: repoConfig?.contentDir });
+        if (initial.loaded) return;
+        loadContent(repoPath, decodedPath)
+            .then(body => {
+                remoteRef.current = body;
+                setContent(body.content);
+            })
+            .catch(e => showToast(`Couldn't load post: ${e.message}`, 'error'))
+            .finally(() => setIsLoading(false));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // The post changed on GitHub: pick it up, unless the user has unsaved edits.
+    const remoteSha = snap?.entries.get(decodedPath)?.sha;
+    useEffect(() => {
+        if (!repoPath || isLocalDraft || isNew || isLoading || !remoteSha || remoteSha.startsWith('pending-')) return;
+        if (remoteSha === remoteRef.current.sha) return;
+        const untouched = contentRef.current === remoteRef.current.content;
+        loadContent(repoPath, decodedPath).then(body => {
+            remoteRef.current = body;
+            if (untouched && contentRef.current !== body.content) setContent(body.content);
+        }).catch(() => { /* keep what we have */ });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [remoteSha, isLoading]);
+
+    const draftDirPath = useCallback(() => {
+        if (isLocalDraft) return draft?.dirPath;
+        if (!repoConfig) return undefined;
+        const contentDir = repoConfig.contentDir.replace(/\/+$/, '');
+        if (!decodedPath.startsWith(contentDir + '/')) return undefined;
+        const relativePath = decodedPath.substring(contentDir.length + 1);
+        const lastSlash = relativePath.lastIndexOf('/');
+        return lastSlash > -1 ? relativePath.substring(0, lastSlash) : '';
+    }, [isLocalDraft, draft?.dirPath, repoConfig, decodedPath]);
+
+    const persistDraft = useCallback((id: string, text: string) => {
+        saveDraft({
+            id,
+            title: title || 'Untitled Draft',
+            content: text,
+            lastModified: new Date().toISOString(),
+            repoPath: repoPath || '',
+            dirPath: draftDirPath(),
+        });
+    }, [saveDraft, title, repoPath, draftDirPath]);
+
+    // Continuous local persistence: drafts save themselves, posts keep an autosave of unpublished edits.
+    const persistedRef = useRef(initial.content);
+    useEffect(() => {
+        if (isLoading || content === persistedRef.current) return;
+        const timer = setTimeout(() => {
+            persistedRef.current = content;
+            if (isLocalDraft && draftId) persistDraft(draftId, content);
+            else if (content === remoteRef.current.content) clearAutosave(autosaveKey);
+            else setAutosave(autosaveKey, content);
+        }, 500);
         return () => clearTimeout(timer);
-    }, [content]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [content, title, isLoading]);
+
+    const switchMode = useCallback((val: string) => {
+        tabIndex.set(['edit', 'preview', 'assets'].indexOf(val));
+        Haptics.selectionAsync();
+        if (val !== 'edit') Keyboard.dismiss();
+        startTransition(() => {
+            if (val === 'preview') {
+                // Strip frontmatter (YAML or TOML) for preview
+                let clean = contentRef.current.replace(/^---\s*[\s\S]*?\n---\s*\n?/, '').replace(/^\+\+\+\s*[\s\S]*?\n\+\+\+\s*\n?/, '');
+                // [_Text_] -> [[HW_S]]Text[[HW_E]] (markers keep nested markdown like links working)
+                clean = clean.replace(/\[_([\s\S]*?)_\]/g, '[[HW_S]]$1[[HW_E]]');
+                clean = clean.replace(/<a class="u-like-of" href="([^"]+)">(.*?)<\/a>/g, '[[LIKE:$1|$2]]');
+                clean = clean.replace(/<a class="u-in-reply-to" href="([^"]+)">(.*?)<\/a>/g, '[[REPLY:$1|$2]]');
+                setPreviewContent(clean);
+            }
+            setMode(val);
+        });
+    }, [tabIndex]);
 
     const handlePublish = async (msg: string) => {
+        if (!repoPath || (isLocalDraft && !repoConfig)) return;
         Keyboard.dismiss();
-        setIsSaving(true);
-        if (!repoPath || !repoConfig) return;
+        setIsCommitModalVisible(false);
 
         let cleanPostPath = decodedPath.replace(/^\/+/, '').replace(/\/+/g, '/');
         if (isLocalDraft) {
-            // Use draft title normalized as filename
             const normalized = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-            const extFilename = `${normalized}.md`;
-            cleanPostPath = `${repoConfig.contentDir}/${extFilename}`.replace(/^\/+/, '').replace(/\/+/g, '/');
+            const dir = draft?.dirPath ? `${repoConfig!.contentDir}/${draft.dirPath}` : repoConfig!.contentDir;
+            cleanPostPath = `${dir}/${normalized}.md`.replace(/^\/+/, '').replace(/\/+/g, '/');
         }
+        const fileName = cleanPostPath.split('/').pop();
+        const message = msg || (isNew ? `add!(content): created ${title}` : `fix!(content): updated ${title}`);
 
-        setIsCommitModalVisible(false);
-        setIsSaving(true);
-        try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            if (!token) throw new Error('Not authenticated');
+        // Optimistic: the post is in the list and the cache right now; GitHub catches up in the background.
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await putText(repoPath, cleanPostPath, content, message, `Published ${fileName}`);
+        remoteRef.current = { content, sha: peekContent(repoPath, cleanPostPath)?.sha };
+        clearAutosave(autosaveKey);
+        clearAutosave(`${repoPath}::${cleanPostPath}`);
+        showToast('Publishing…', 'info');
 
-            const cleanAssetsDir = repoConfig.assetsDir.replace(/^\/+/, '').replace(/\/+/g, '/');
-
-            // Upload pending assets first - REMOVED (Handled in confirmImage now)
-            // for (const [filename, localUri] of Object.entries(pendingAssets)) { ... }
-
-            let currentSha = sha;
-            try {
-                const checkResponse = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${cleanPostPath}`, {
-                    headers: {
-                        Authorization: `token ${token}`,
-                        'Cache-Control': 'no-cache'
-                    }
-                });
-                currentSha = checkResponse.data.sha;
-                setSha(currentSha);
-            } catch (e: any) {
-                if (e.response?.status !== 404) throw e;
-            }
-
-            const payload = {
-                message: msg || (isNew ? `add!(content): created ${title}` : `fix!(content): updated ${title}`),
-                content: Buffer.from(content).toString('base64'),
-                sha: currentSha || undefined
-            };
-
-            const saveResponse = await axios.put(`https://api.github.com/repos/${repoPath}/contents/${cleanPostPath}`, payload, {
-                headers: { Authorization: `token ${token}` }
-            });
-
-            // Handle post-save tasks without blocking UI feedback
-            (async () => {
-                setSha(saveResponse.data.content.sha);
-                await AsyncStorage.removeItem(AUTOSAVE_KEY);
-                if (isLocalDraft && draftId) {
-                    await deleteDraft(draftId);
-                }
-            })();
-
-            showToast('Published to GitHub', 'success');
-
-            // Redirect to the new post URL if it was a draft
-            if (isLocalDraft) {
-                router.replace(`/editor/${encodeURIComponent(cleanPostPath)}`);
-            }
-        } catch (e: any) {
-            console.error('[Editor] Save failed', e);
-            const githubError = e.response?.data?.message || e.message || 'Unknown error';
-            showToast(`Save failed: ${githubError}`, 'error');
-        } finally {
-            setIsSaving(false);
-        }
+        if (isLocalDraft && draftId) deleteDraft(draftId);
+        // Same screen, new identity (draft/new post -> published post): update params, no transition.
+        if (isLocalDraft || isNew) router.setParams({ path: encodeURIComponent(cleanPostPath), new: '' });
     };
 
-    const handleSaveLocal = async (shouldRedirect = true) => {
-        setIsSaving(true);
-        try {
-            const id = draftId || Date.now().toString();
-            // Use existing title state or fallback
-            let calculatedTitle = title || 'Untitled Draft';
-
-            let currentDirPath: string | undefined = undefined;
-            if (isLocalDraft && draftId) {
-                const existingDraft = localDrafts.find(d => d.id === draftId);
-                currentDirPath = existingDraft?.dirPath;
-            } else if (repoConfig && repoPath) {
-                const contentDir = repoConfig.contentDir.replace(/\/+$/, '');
-                if (decodedPath.startsWith(contentDir + '/')) {
-                    const relativePath = decodedPath.substring(contentDir.length + 1);
-                    const lastSlash = relativePath.lastIndexOf('/');
-                    if (lastSlash > -1) {
-                        currentDirPath = relativePath.substring(0, lastSlash);
-                    } else {
-                        currentDirPath = '';
-                    }
-                }
-            }
-
-            await saveDraft({
-                id,
-                title: calculatedTitle || 'Untitled Draft',
-                content,
-                lastModified: new Date().toISOString(),
-                repoPath: repoPath || '',
-                dirPath: currentDirPath
-            });
-
-            showToast('Draft saved locally', 'success');
-
-            // If it was a new post being saved as draft, redirect unless suppressing
-            if (!isLocalDraft && shouldRedirect) {
-                router.replace(`/editor/draft_${id}`);
-            }
-        } catch (e: any) {
-            showToast(`Draft save failed: ${e.message}`, 'error');
-        } finally {
-            setIsSaving(false);
+    const handleSaveLocal = (shouldRedirect = true, silent = false) => {
+        const id = draftId || Date.now().toString();
+        persistDraft(id, content);
+        if (!silent) showToast('Draft saved', 'success');
+        if (!isLocalDraft && shouldRedirect) {
+            // The edits now live in the draft.
+            clearAutosave(autosaveKey);
+            router.setParams({ path: `draft_${id}`, new: '' });
         }
     };
 
@@ -1258,88 +1015,25 @@ export default function Editor() {
         showToast('Link inserted', 'success');
     };
 
-    const confirmAsset = async (name: string) => {
+    const confirmAsset = (name: string) => {
         if (!lastPickedUri || !name || !repoConfig || !repoPath) return;
-
         setIsImageNameVisible(false);
-        setIsUploading(true);
 
         const finalName = name.endsWith(`.${pickedAssetExtension}`) ? name : `${name}.${pickedAssetExtension}`;
         const assetsPath = repoConfig.assetsDir.replace(/^\/+|\/+$/g, '');
         const staticPath = repoConfig.useStaticFolder !== false ? repoConfig.staticDir.replace(/^\/+|\/+$/g, '') : '';
-
         const relativePath = `/${[assetsPath, finalName].filter(Boolean).join('/')}`;
         const assetPath = [staticPath, assetsPath, finalName].filter(Boolean).join('/');
-
         const isImg = finalName.match(/\.(jpg|jpeg|png|gif|webp)$/i);
         const markdown = isImg ? `![${finalName}](${relativePath})` : `[${finalName}](${relativePath})`;
 
         try {
-            const token = await SecureStore.getItemAsync('github_access_token');
-            if (!token) throw new Error('Not authenticated');
-
-            const base64Data = await new FileSystem.File(lastPickedUri).base64();
-
-            // Check if exists to get SHA (for overwrite)
-            let assetSha = undefined;
-            try {
-                const assetCheck = await axios.get(`https://api.github.com/repos/${repoPath}/contents/${assetPath}`, {
-                    headers: {
-                        Authorization: `token ${token}`,
-                        'Cache-Control': 'no-cache'
-                    }
-                });
-                assetSha = assetCheck.data.sha;
-            } catch (e: any) {
-                if (e.response?.status !== 404) console.warn('Asset check failed', e);
-            }
-
-            // Upload
-            const uploadRes = await axios.put(`https://api.github.com/repos/${repoPath}/contents/${assetPath}`, {
-                message: `add!(assets): uploaded ${finalName}`,
-                content: base64Data,
-                sha: assetSha
-            }, {
-                headers: { Authorization: `token ${token}` }
-            });
-
-            // Update Cache
-            // We use setRepoAssetCache from component scope (captured from line 332)
-            // const { setRepoAssetCache, assetCache } = useAppContext(); // REMOVED
-            // We can acccess setRepoAssetCache from context hook
-
-            // Re-fetch assets or update manually?
-            // Let's just create the object roughly matching GitHub API
-            const newAsset = {
-                name: finalName,
-                path: assetPath,
-                sha: uploadRes.data.content.sha,
-                size: uploadRes.data.content.size,
-                url: uploadRes.data.content.url,
-                html_url: uploadRes.data.content.html_url,
-                git_url: uploadRes.data.content.git_url,
-                download_url: uploadRes.data.content.download_url,
-                type: 'file',
-                _links: uploadRes.data.content._links
-            };
-
-            // This update might be tricky if we don't have the current list handy from context...
-            // But we do: assetCache[repoPath] might exist in AppContext?
-            // Actually, we are inside component. We have assetCache in context?
-            // Yes, let's check useAppContext usage at top.
-
-            // const { config, localDrafts, saveDraft, deleteDraft } = useAppContext(); -> Need to destructure assetCache there.
-
-            // Insert Markdown
-            const newContent = content.substring(0, selection.start) + markdown + content.substring(selection.end);
-            setContent(newContent);
-            showToast('Asset uploaded and inserted', 'success');
+            // Shows up (and previews) immediately from the local file; uploads in the background.
+            putFile(repoPath, assetPath, lastPickedUri, `add!(assets): uploaded ${finalName}`, `Uploaded ${finalName}`);
+            setContent(content.substring(0, selection.start) + markdown + content.substring(selection.end));
             setLastPickedUri(null);
         } catch (e: any) {
-            console.error('Upload failed', e);
-            showToast(`Upload failed: ${e.message}`, 'error');
-        } finally {
-            setIsUploading(false);
+            showToast(`Couldn't add file: ${e.message}`, 'error');
         }
     };
 
@@ -1362,16 +1056,13 @@ export default function Editor() {
         const markdown = isImg ? `![${filename}](${relativePath})` : `[${filename}](${relativePath})`;
         const newContent = content.substring(0, selection.start) + markdown + content.substring(selection.end);
         setContent(newContent);
-        setMode('edit');
+        switchMode('edit');
     };
 
     const handleBack = useCallback(async () => {
         // Auto-save ONLY if it's a draft
-        if (isLocalDraft) {
-            await handleSaveLocal(false);
-            // Wait for snackbar to be visible
-            await new Promise(resolve => setTimeout(resolve, 800));
-        }
+        if (isLocalDraft) handleSaveLocal(false, true);
+        else if (contentRef.current !== remoteRef.current.content) setAutosave(autosaveKey, contentRef.current);
 
         Keyboard.dismiss();
         if (router.canGoBack()) {
@@ -1380,24 +1071,37 @@ export default function Editor() {
             // Fallback to files if we're at the root (prevents closing app)
             router.replace('/files');
         }
-    }, [isLocalDraft, handleSaveLocal, router]);
+    }, [isLocalDraft, handleSaveLocal, router, autosaveKey]);
 
-    // Handle System Back Button
+    // Every way out of the editor (system back/gesture, the app bar arrow) asks first.
+    const [leaveVisible, setLeaveVisible] = useState(false);
+    const [leaveHasChanges, setLeaveHasChanges] = useState(false);
+    const requestLeave = useCallback(() => {
+        Keyboard.dismiss();
+        Haptics.selectionAsync();
+        setLeaveHasChanges(!isLocalDraft && !isLoading && contentRef.current !== remoteRef.current.content);
+        setLeaveVisible(true);
+    }, [isLocalDraft, isLoading]);
+
     useEffect(() => {
         const onBackPress = () => {
-            handleBack();
+            if (leaveVisible) setLeaveVisible(false); // back again closes the dialog
+            else requestLeave();
             return true;
         };
-
         const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
         return () => subscription.remove();
-    }, [handleBack]);
+    }, [leaveVisible, requestLeave]);
 
     const handleDiscard = async () => {
         Keyboard.dismiss();
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        // Clear autosave
-        await AsyncStorage.removeItem(AUTOSAVE_KEY);
+        clearAutosave(autosaveKey);
+        if (isLocalDraft && draftId) {
+            // New draft: drop it. Existing draft: restore it to how it was when opened.
+            if (isNew || !initialDraftRef.current) deleteDraft(draftId);
+            else saveDraft(initialDraftRef.current);
+        }
         // Just go back without saving
         if (router.canGoBack()) {
             router.back();
@@ -1407,127 +1111,92 @@ export default function Editor() {
     };
 
     return (
-        <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={[styles.container, { backgroundColor: theme.colors.background }]}
-        >
-            <Appbar.Header elevated={false} style={{ backgroundColor: theme.colors.background }}>
-                <Appbar.BackAction onPress={handleBack} />
-                <Appbar.Content
-                    title={(title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : (isLocalDraft ? 'untitled-draft' : 'new-post')) + '.md'}
-                    titleStyle={styles.appbarTitle}
-                />
-                {(isLocalDraft || isNew) && (
-                    <Button
-                        icon="delete-outline"
-                        mode="text"
-                        onPress={handleDiscard}
-                        textColor={theme.colors.error}
-                        compact
-                    >
-                        Discard
-                    </Button>
-                )}
-                <Button
-                    icon={isLocalDraft ? "content-save-outline" : "file-document-edit-outline"}
-                    mode="text"
-                    onPress={() => handleSaveLocal(true)}
-                    disabled={isSaving || isLoading || isUploading}
-                    compact
-                    style={!isLocalDraft ? {} : { marginRight: 12 }}
-                >
-                    {isLocalDraft ? "Save" : "Draft"}
-                </Button>
-                {!isLocalDraft && (
-                    <Button
-                        icon="cloud-upload-outline"
-                        mode="text"
-                        onPress={() => setIsCommitModalVisible(true)}
-                        disabled={isSaving || isLoading}
-                        compact
-                        style={{ marginRight: 12 }}
-                    >
-                        Publish
-                    </Button>
-                )}
-            </Appbar.Header>
+        <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+            <TopBar
+                title={isLocalDraft ? (title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled-draft') + '.md' : fileName}
+                subtitle={isLocalDraft ? 'Draft · saved on this device' : snap?.pending.has(decodedPath) ? 'Syncing…' : isNew ? 'New post' : isMarkdown ? 'Post' : 'Text file'}
+                onBack={requestLeave}
+                actions={[
+                    ...((isLocalDraft || isNew) ? [{ icon: 'delete-outline', label: 'Discard', tone: 'danger' as const, onPress: handleDiscard }] : []),
+                    ...(isMarkdown ? [{
+                        icon: isLocalDraft ? 'content-save-outline' : 'file-document-edit-outline',
+                        label: isLocalDraft ? 'Save draft' : 'Save as draft',
+                        onPress: () => handleSaveLocal(true),
+                        disabled: isLoading,
+                    }] : []),
+                    { icon: 'cloud-upload-outline', label: 'Publish', text: 'Publish', tone: 'filled' as const, onPress: () => setIsCommitModalVisible(true), disabled: isLoading },
+                ]}
+            />
 
-            <View style={styles.tabContainer}>
-                <SegmentedButtons
-                    value={mode}
-                    onValueChange={(val: string) => {
-                        if (val !== 'edit') Keyboard.dismiss();
-                        if (val === 'preview') {
-                            // Strip frontmatter (YAML or TOML) for preview
-                            let clean = content.replace(/^---\s*[\s\S]*?\n---\s*\n?/, '').replace(/^\+\+\+\s*[\s\S]*?\n\+\+\+\s*\n?/, '');
+            {isMarkdown && (
+                <View style={styles.tabContainer}>
+                    <TabSwitcher
+                        value={mode}
+                        onChange={switchMode}
+                        buttons={editorTabs}
+                        style={{ marginHorizontal: 16 }}
+                    />
+                </View>
+            )}
 
-                            // [_Text_] -> [[HW_S]]Text[[HW_E]]
-                            // Using markers allows nested markdown like links to render correctly
-                            clean = clean.replace(/\[_([\s\S]*?)_\]/g, '[[HW_S]]$1[[HW_E]]');
-
-                            // <a class="u-like-of" href="url">text</a> -> [[LIKE:url|text]]
-                            clean = clean.replace(/<a class="u-like-of" href="([^"]+)">(.*?)<\/a>/g, '[[LIKE:$1|$2]]');
-
-                            // <a class="u-in-reply-to" href="url">text</a> -> [[REPLY:url|text]]
-                            clean = clean.replace(/<a class="u-in-reply-to" href="([^"]+)">(.*?)<\/a>/g, '[[REPLY:$1|$2]]');
-
-                            setPreviewContent(clean);
-                        }
-                        setMode(val);
-                    }}
-                    buttons={[
-                        { value: 'edit', label: 'Edit', icon: 'pencil' },
-                        { value: 'preview', label: 'Preview', icon: 'eye' },
-                        { value: 'assets', label: 'Assets', icon: 'image-multiple' },
-                    ]}
-                    style={{ marginHorizontal: 16, marginBottom: 8 }}
-                />
-            </View>
-
-            <View style={styles.editorContainer}>
-                <SlidingTabContainer selectedIndex={editorSelectedIndex}>
+            <Animated.View style={[styles.editorContainer, keyboardPadding]}>
+                <SlidingTabContainer index={tabIndex} selectedIndex={editorSelectedIndex}>
                     <View style={{ flex: 1 }}>
-                        <Animated.ScrollView
-                            contentContainerStyle={{ flexGrow: 1 }}
-                            keyboardShouldPersistTaps="handled"
-                        >
-                            {isLoading ? (
-                                <FullEditorSkeleton />
-                            ) : (
-                                <View style={{ position: 'relative' }}>
-                                    <NativeTextInput
-                                        ref={inputRef}
-                                        style={[styles.input, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
-                                        multiline
-                                        value={content}
-                                        onChangeText={setContent}
-                                        onSelectionChange={e => setSelection(e.nativeEvent.selection)}
-                                        placeholder={!isLoading && content === '' ? "Write something beautiful..." : ""}
-                                        textAlignVertical="top"
-                                        scrollEnabled={false} // Let the parent ScrollView handle scrolling
-                                    />
-                                </View>
+                        {isLoading ? (
+                            <ScrollView>
+                                <EditorSkeleton />
+                            </ScrollView>
+                        ) : (
+                            // Non-scrolling input inside a ScrollView: taps place the cursor where you touch,
+                            // and Android's ScrollView scrolls to keep the cursor visible while typing.
+                            <ScrollView
+                                ref={scrollRef}
+                                style={{ flex: 1 }}
+                                contentContainerStyle={{ flexGrow: 1 }}
+                                keyboardShouldPersistTaps="handled"
+                                scrollEventThrottle={16}
+                                onScroll={e => { scrollY.current = e.nativeEvent.contentOffset.y; }}
+                                onLayout={e => { viewportH.current = e.nativeEvent.layout.height; }}
+                            >
+                            {caretProbe !== null && (
+                                <RNText
+                                    style={[styles.caretProbe, !isMarkdown && { fontFamily: 'monospace', fontSize: 15 }, { color: 'transparent' }]}
+                                    pointerEvents="none"
+                                    onLayout={e => onCaretMeasured(e.nativeEvent.layout.height)}
+                                >
+                                    {/* Zero-width char so a trailing newline still counts as a line. */}
+                                    {caretProbe + '\u200b'}
+                                </RNText>
                             )}
-                        </Animated.ScrollView>
-                        {/* Premium Bottom Pill Toolbar (Fixed Bottom-Left) */}
-                        {editorSelectedIndex === 0 && !isLoading && (
-                            <View style={pillStyles.pillToolbar}>
-                                <IconButton
-                                    icon="link-plus"
-                                    size={20}
-                                    style={pillStyles.pillItem}
-                                    iconColor={theme.colors.onSecondaryContainer}
-                                    onPress={() => setIsLinkModalVisible(true)}
-                                />
-                                <View style={pillStyles.pillDivider} />
-                                <IconButton
-                                    icon="file-plus-outline"
-                                    size={20}
-                                    style={pillStyles.pillItem}
-                                    iconColor={theme.colors.onSecondaryContainer}
-                                    onPress={() => setIsAssetTypeVisible(true)}
-                                />
-                            </View>
+                            <NativeTextInput
+                                ref={inputRef}
+                                style={[styles.input, !isMarkdown && styles.codeInput, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
+                                multiline
+                                scrollEnabled={false}
+                                // Plain text/code: no autocorrect or capitalisation getting in the way.
+                                autoCorrect={isMarkdown}
+                                spellCheck={isMarkdown}
+                                autoCapitalize={isMarkdown ? 'sentences' : 'none'}
+                                value={content}
+                                onChangeText={setContent}
+                                onSelectionChange={e => setSelection(e.nativeEvent.selection)}
+                                placeholder="Write something beautiful..."
+                                placeholderTextColor={theme.colors.onSurfaceVariant}
+                                selectionColor={theme.colors.primary}
+                                cursorColor={theme.colors.primary}
+                                textAlignVertical="top"
+                            />
+                            </ScrollView>
+                        )}
+                        {/* M3 Expressive floating toolbar (native Compose on Android) */}
+                        {isMarkdown && editorSelectedIndex === 0 && !isLoading && (
+                            <FloatingToolbar
+                                style={styles.floatingToolbar}
+                                actions={[
+                                    { key: 'link', symbol: require('../../assets/symbols/add_link.xml'), fallbackIcon: 'link-plus', label: 'Insert link or mention', onPress: () => setIsLinkModalVisible(true) },
+                                    { key: 'asset', symbol: require('../../assets/symbols/attach_file.xml'), fallbackIcon: 'file-plus-outline', label: 'Attach asset', onPress: () => setIsAssetTypeVisible(true) },
+                                ]}
+                            />
                         )}
                     </View>
 
@@ -1550,7 +1219,7 @@ export default function Editor() {
                         />
                     </View>
                 </SlidingTabContainer>
-            </View>
+            </Animated.View>
 
             <Portal>
                 <AssetTypeDialog
@@ -1574,6 +1243,17 @@ export default function Editor() {
                     size={pickedAssetSize}
                 />
 
+                <ConfirmDialog
+                    visible={leaveVisible}
+                    title="Leave editor?"
+                    message={isLocalDraft ? 'Your draft is saved.' : leaveHasChanges ? 'Unpublished changes stay saved on this device.' : 'Nothing to publish.'}
+                    cancelLabel="Stay"
+                    confirmLabel="Leave"
+                    extraActions={leaveHasChanges ? [{ label: 'Publish', onPress: () => { setLeaveVisible(false); setIsCommitModalVisible(true); } }] : undefined}
+                    onDismiss={() => setLeaveVisible(false)}
+                    onConfirm={() => { setLeaveVisible(false); handleBack(); }}
+                />
+
                 <CommitDialog
                     visible={isCommitModalVisible}
                     onDismiss={() => setIsCommitModalVisible(false)}
@@ -1583,18 +1263,24 @@ export default function Editor() {
                     initialFilename={title}
                 />
             </Portal>
-        </KeyboardAvoidingView>
+        </View>
     );
 }
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
     appbarTitle: { fontSize: 18, fontWeight: 'bold', opacity: 0.8 },
-    tabContainer: { paddingBottom: 8 },
+    tabContainer: { paddingBottom: 12 },
     editorContainer: { flex: 1 },
-    input: { minHeight: '100%', padding: 24, fontSize: 18, lineHeight: 28 },
+    // Margin (not padding) keeps the text out of Android's edge back-gesture zones, so a back
+    // swipe never lands on the text and moves the cursor. Padding would still be part of the input.
+    input: { flexGrow: 1, marginHorizontal: 28, paddingHorizontal: 0, paddingTop: 24, paddingBottom: 48, fontSize: 18, lineHeight: 28 },
+    codeInput: { fontFamily: 'monospace', fontSize: 15, lineHeight: 28 },
+    // Same width and font metrics as `input`, used to find the cursor's vertical position.
+    caretProbe: { position: 'absolute', top: 24, left: 28, right: 28, fontSize: 18, lineHeight: 28, opacity: 0 },
     previewContainer: { flex: 1, padding: 24 },
     center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+    floatingToolbar: { position: 'absolute', top: 8, right: 16, zIndex: 100 },
     assetsGrid: {
         paddingTop: 8,
         paddingBottom: 100,
