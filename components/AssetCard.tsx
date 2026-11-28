@@ -1,10 +1,9 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import React, { memo, useState } from 'react';
 import { type GestureResponderEvent, StyleSheet, View } from 'react-native';
 import { IconButton, Modal, Portal, Text, useTheme } from 'react-native-paper';
 import { Shape } from '../constants/theme';
-import { markImageFailed, isImageFailed } from '../lib/image-status';
+import RemoteImage from './RemoteImage';
 import PressableScale from './expressive/PressableScale';
 
 export type AssetSource = { uri: string; headers?: Record<string, string> };
@@ -59,9 +58,9 @@ type Props = {
 function AssetCard({ name, cacheKey, source, size, pending, onPress, onMenu }: Props) {
     const theme = useTheme();
     const [aspect, setAspect] = useState(() => aspects.get(cacheKey) ?? 1);
-    const [broken, setBroken] = useState(false);
-    // An image that can't load falls back to the file-type tile instead of an empty box.
-    const image = source && isImageAsset(name) && !broken && !isImageFailed(source);
+    // Image files always render as images (loader until they arrive, retries on failure);
+    // only non-image files get the file-type tile.
+    const image = source && isImageAsset(name);
     const badge = badgeFor(name);
 
     return (
@@ -69,20 +68,14 @@ function AssetCard({ name, cacheKey, source, size, pending, onPress, onMenu }: P
             <PressableScale onPress={onPress} onLongPress={onMenu} style={[styles.card, { borderColor: pending ? theme.colors.primary : theme.colors.outlineVariant }]}>
                 <View style={styles.media}>
                     {image ? (
-                        <Image
+                        <RemoteImage
                             source={source}
-                            style={[styles.image, { aspectRatio: aspect, backgroundColor: theme.colors.surfaceVariant }]}
-                            contentFit="cover"
-                            cachePolicy="disk"
-                            autoplay
-                            transition={150}
-                            recyclingKey={cacheKey}
-                            onError={() => { markImageFailed(source!.uri); setBroken(true); }}
-                            onLoad={e => {
-                                const { width, height } = e.source;
-                                if (!width || !height) return;
+                            name={name}
+                            style={styles.image}
+                            aspectRatio={aspect}
+                            onAspect={ratio => {
                                 // Clamp extreme panoramas/strips so tiles stay readable.
-                                const a = Math.min(2, Math.max(0.6, width / height));
+                                const a = Math.min(2, Math.max(0.6, ratio));
                                 aspects.set(cacheKey, a);
                                 if (Math.abs(a - aspect) > 0.01) setAspect(a);
                             }}
@@ -123,7 +116,7 @@ export function AssetViewer({ asset, onDismiss }: { asset: { name: string; size?
                 {asset ? (
                     <>
                         {asset.source && isImageAsset(asset.name) ? (
-                            <Image source={asset.source} style={styles.viewerImage} contentFit="contain" cachePolicy="disk" autoplay />
+                            <RemoteImage source={asset.source} name={asset.name} style={styles.viewerImage} contentFit="contain" />
                         ) : (
                             <View style={[styles.viewerImage, styles.placeholder]}>
                                 <MaterialCommunityIcons name={assetIcon(asset.name) as any} size={72} color={theme.colors.onSurfaceVariant} />
@@ -153,6 +146,6 @@ const styles = StyleSheet.create({
     footer: { flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 2, borderTopWidth: StyleSheet.hairlineWidth },
     label: { position: 'absolute', top: 0, left: 16, maxWidth: '78%', paddingHorizontal: 5 },
     viewer: { marginHorizontal: 16, borderRadius: Shape.extraLarge, overflow: 'hidden' },
-    viewerImage: { width: '100%', aspectRatio: 1, backgroundColor: 'transparent' },
+    viewerImage: { width: '100%', aspectRatio: 1 },
     viewerBar: { flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, paddingVertical: 8 },
 });

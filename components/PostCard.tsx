@@ -1,10 +1,10 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import React, { memo, useState } from 'react';
 import { type GestureResponderEvent, StyleSheet, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import { Shape } from '../constants/theme';
-import { markImageFailed, useImageReady } from '../lib/image-status';
+import { previewable } from '../lib/image-cache';
+import RemoteImage from './RemoteImage';
 import type { Preview } from '../lib/post-preview';
 import PressableScale from './expressive/PressableScale';
 import { Bone } from './Skeleton';
@@ -15,6 +15,8 @@ type Props = {
     /** null while the body is still downloading (skeleton lines are shown). */
     preview: Preview | null;
     image?: { uri: string; headers?: Record<string, string> };
+    /** The image's path as written in the post (blob URLs don't carry a filename). */
+    imageName?: string;
     meta?: string;
     pending?: boolean;
     icon?: string;
@@ -26,37 +28,41 @@ type Props = {
  * Keep-style note card, M3 outlined card with the filename notched into the
  * top border. Fixed image ratio keeps masonry layout stable while images load.
  */
-function PostCard({ label, preview, image: imageSource, meta, pending, icon, onPress, onMenu }: Props) {
+function PostCard({ label, preview, image: imageSource, imageName, meta, pending, icon, onPress, onMenu }: Props) {
     const theme = useTheme();
-    // Only show the picture once it has actually loaded; a missing/broken image renders as no image.
-    const [broken, setBroken] = useState(false);
-    const ready = useImageReady(imageSource);
-    const image = ready && !broken ? imageSource : undefined;
+    // Only things that can't be previewed (a video/PDF link, an external URL that keeps failing)
+    // are left out; repo images show a loader in their slot until they arrive.
+    const kind = imageSource ? previewable(imageName || imageSource.uri) : 'no';
+    const [gaveUp, setGaveUp] = useState(false);
+    const image = imageSource && kind !== 'no' && !gaveUp ? imageSource : undefined;
+
+    // Keep-style colour: a tonal container picked from the filename, so a card keeps its colour.
+    const tones = [
+        { bg: theme.colors.primaryContainer, fg: theme.colors.onPrimaryContainer },
+        { bg: theme.colors.tertiaryContainer, fg: theme.colors.onTertiaryContainer },
+        { bg: theme.colors.secondaryContainer, fg: theme.colors.onSecondaryContainer },
+        { bg: theme.colors.elevation.level3, fg: theme.colors.onSurface },
+    ];
+    const tone = tones[toneIndex(label, tones.length)];
+    // Sections are a light shade over the card colour (works on every tone, light or dark).
+    const shade = theme.dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.045)';
+    const shadeStrong = theme.dark ? 'rgba(255,255,255,0.11)' : 'rgba(0,0,0,0.075)';
     return (
         <View style={styles.wrap}>
             <PressableScale
                 onPress={onPress}
                 onLongPress={onMenu}
-                style={[styles.card, { borderColor: pending ? theme.colors.primary : theme.colors.outlineVariant }]}
+                style={[styles.card, { backgroundColor: tone.bg, borderColor: pending ? theme.colors.primary : theme.colors.outlineVariant }]}
             >
                 {image ? (
                     <View style={styles.media}>
-                        <Image
-                            source={image}
-                            style={styles.image}
-                            contentFit="cover"
-                            cachePolicy="disk"
-                            autoplay
-                            transition={120}
-                            recyclingKey={image.uri}
-                            onError={() => { markImageFailed(image.uri); setBroken(true); }}
-                        />
+                        <RemoteImage source={image} name={imageName} style={styles.image} aspectRatio={4 / 3} onGiveUp={() => setGaveUp(true)} />
                     </View>
                 ) : null}
                 {/* Title: its own lightly tinted block. */}
                 {preview?.title ? (
-                    <View style={[styles.titleBlock, { backgroundColor: theme.colors.elevation.level1 }, !image && styles.topInset]}>
-                        <Text variant="titleSmall" numberOfLines={2} style={{ fontWeight: '700', color: theme.colors.onSurface }}>
+                    <View style={[styles.titleBlock, { backgroundColor: shade }, !image && styles.topInset]}>
+                        <Text variant="titleSmall" numberOfLines={2} style={{ fontWeight: '700', color: tone.fg }}>
                             {preview.title}
                         </Text>
                     </View>
@@ -70,21 +76,21 @@ function PostCard({ label, preview, image: imageSource, meta, pending, icon, onP
                             <Bone width="60%" height={10} />
                         </View>
                     ) : preview.text ? (
-                        <Text variant="bodySmall" numberOfLines={image ? 4 : 8} style={{ color: theme.colors.onSurfaceVariant, lineHeight: 18 }}>
+                        <Text variant="bodySmall" numberOfLines={image ? 4 : 8} style={{ color: tone.fg, opacity: 0.82, lineHeight: 18 }}>
                             {preview.text}
                         </Text>
                     ) : icon && !preview.title ? (
-                        <MaterialCommunityIcons name={icon as any} size={28} color={theme.colors.outline} />
+                        <MaterialCommunityIcons name={icon as any} size={28} color={tone.fg} style={{ opacity: 0.6 }} />
                     ) : (
-                        <Text variant="bodySmall" style={{ color: theme.colors.outline, fontStyle: 'italic' }}>Empty</Text>
+                        <Text variant="bodySmall" style={{ color: tone.fg, opacity: 0.6, fontStyle: 'italic' }}>Empty</Text>
                     )}
                 </View>
                 {/* Actions: tinted footer strip, divided by a hairline. */}
-                <View style={[styles.footer, { backgroundColor: theme.colors.elevation.level2, borderTopColor: theme.colors.outlineVariant }]}>
-                    <Text variant="labelSmall" numberOfLines={1} style={{ flex: 1, color: pending ? theme.colors.primary : theme.colors.onSurfaceVariant }}>
+                <View style={[styles.footer, { backgroundColor: shadeStrong, borderTopColor: shadeStrong }]}>
+                    <Text variant="labelSmall" numberOfLines={1} style={{ flex: 1, color: pending ? theme.colors.primary : tone.fg, opacity: pending ? 1 : 0.75 }}>
                         {pending ? 'Syncing…' : meta}
                     </Text>
-                    <IconButton icon="dots-vertical" size={18} onPress={onMenu} style={styles.dots} accessibilityLabel={`More for ${label}`} />
+                    <IconButton icon="dots-vertical" size={18} iconColor={tone.fg} onPress={onMenu} style={styles.dots} accessibilityLabel={`More for ${label}`} />
                 </View>
             </PressableScale>
             <View pointerEvents="none" style={[styles.label, { backgroundColor: theme.colors.background }]}>
@@ -97,6 +103,12 @@ function PostCard({ label, preview, image: imageSource, meta, pending, icon, onP
 }
 
 export default memo(PostCard);
+
+function toneIndex(key: string, count: number) {
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+    return Math.abs(h) % count;
+}
 
 /** Folder tile for the top of the posts grid: tonal, compact. */
 export const FolderChip = memo(function FolderChip({ name, onPress, onMenu }: { name: string; onPress: () => void; onMenu: (e: GestureResponderEvent) => void }) {
@@ -115,7 +127,7 @@ const styles = StyleSheet.create({
     wrap: { paddingTop: 9, marginHorizontal: 5, marginBottom: 8 },
     card: { borderWidth: 1, borderRadius: Shape.large, overflow: 'hidden' },
     media: { paddingTop: 14, paddingHorizontal: 8, paddingBottom: 8 },
-    image: { aspectRatio: 4 / 3, borderRadius: Shape.medium },
+    image: { borderRadius: Shape.medium },
     topInset: { paddingTop: 18 },
     titleBlock: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 8 },
     body: { paddingHorizontal: 12, paddingTop: 10, paddingBottom: 12 },

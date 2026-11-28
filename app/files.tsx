@@ -19,6 +19,7 @@ import { getToken, rawHeaders } from '../lib/github';
 import { dirExists, listDir, moveDir, moveFile, peekBody, putFile, putText, refresh, removeDir, removeFile, requestBody, useBodiesVersion, useRepo } from '../lib/repo-store';
 import SlidingTabContainer from '../components/SlidingTabContainer';
 import TabSwitcher from '../components/TabSwitcher';
+import ExpressiveFab from '../components/expressive/ExpressiveFab';
 import { FlashList } from '@shopify/flash-list';
 import ItemMenu, { type ItemMenuHandle, type MenuEntry } from '../components/ItemMenu';
 import AssetCard, { AssetViewer } from '../components/AssetCard';
@@ -654,6 +655,8 @@ export default function Files() {
         { key: 'delete', title: 'Delete', icon: 'delete-outline', destructive: true },
     ], []);
 
+    const menuTitle = useCallback(({ type, item }: MenuCtx) => (type === 'draft' ? item.title || 'Untitled draft' : item.name), []);
+
     const onMenuSelect = useCallback((key: string, { type, item }: MenuCtx) => {
         if (type === 'draft') {
             setSelectedDraft(item);
@@ -698,6 +701,7 @@ export default function Files() {
                 label={item.name}
                 preview={preview}
                 image={image}
+                imageName={kind === 'markdown' ? preview?.image : item.name}
                 icon={kind === 'markdown' ? undefined : 'file-outline'}
                 meta={item.lastModified ? formatRelativeDate(item.lastModified) : undefined}
                 pending={item.isPending}
@@ -735,6 +739,7 @@ export default function Files() {
                 label={slug}
                 preview={preview}
                 image={image}
+                imageName={preview.image}
                 meta={`${formatRelativeDate(item.lastModified)}${item.dirPath ? ` · ${item.dirPath}` : ''}`}
                 onMenu={(e) => openMenu(e, 'draft', item)}
                 onPress={() => router.push(`/editor/draft_${item.id}`)}
@@ -790,7 +795,6 @@ export default function Files() {
             <TopBar
                 large
                 title={siteTitle}
-                subtitle={repoPath || undefined}
                 actions={[
                     { icon: 'swap-horizontal', label: 'Switch site', onPress: backToSites },
                     {
@@ -904,7 +908,7 @@ export default function Files() {
             </View>
 
             <Portal>
-                <ItemMenu ref={menuRef} entriesFor={menuEntries} onSelect={onMenuSelect} />
+                <ItemMenu ref={menuRef} entriesFor={menuEntries} onSelect={onMenuSelect} titleFor={menuTitle} />
                 <AssetViewer
                     asset={viewingAsset ? { name: viewingAsset.name, size: viewingAsset.size, source: assetSource(viewingAsset) } : null}
                     onDismiss={() => setViewingAsset(null)}
@@ -1010,9 +1014,8 @@ export default function Files() {
                     <FAB size="small" variant="surface" icon="arrow-up" accessibilityLabel="Up one folder" onPress={handleNavigateUp} />
                 )}
                 <FAB
-                    size="small"
-                    variant="secondary"
-                    icon="open-in-new"
+                    variant="tertiary"
+                    icon="web"
                     accessibilityLabel="Open site (hold for GitHub)"
                     onPress={() => Linking.openURL(repoConfig?.siteUrl || `https://github.com/${repoPath}`)}
                     onLongPress={() => {
@@ -1020,8 +1023,7 @@ export default function Files() {
                         Linking.openURL(`https://github.com/${repoPath}`);
                     }}
                 />
-                <FAB
-                    variant="primary"
+                <ExpressiveFab
                     icon={mode === 'assets' ? 'image-plus' : mode === 'drafts' ? 'pencil-plus' : 'plus'}
                     label={mode === 'posts' ? 'New post' : mode === 'drafts' ? 'New draft' : 'Upload'}
                     onPress={handleAction}

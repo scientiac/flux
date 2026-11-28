@@ -324,7 +324,7 @@ export default function AdvancedFiles() {
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
             <TopBar
                 title={currentPath ? currentPath.split('/').pop()! : (repoPath?.split('/')[1] ?? 'Files')}
-                subtitle={frontTruncate(`${repoPath ?? ''}/${currentPath}`, 42)}
+                subtitle={currentPath.includes('/') ? frontTruncate(`/${currentPath}`, 42) : undefined}
                 onBack={handleBack}
                 actions={[{ icon: 'refresh', label: 'Refresh', onPress: () => fetchItems(true) }]}
             />
@@ -382,6 +382,7 @@ export default function AdvancedFiles() {
                 <ItemMenu
                     ref={menuRef}
                     entriesFor={menuEntries}
+                    titleFor={(item: any) => item?.name}
                     onSelect={(key: string, item: any) => {
                         setSelectedItem(item);
                         if (key === 'copy') { setClipboard({ item, action: 'copy' }); showToast(`${item.name} copied: open a folder and paste`, 'info'); }

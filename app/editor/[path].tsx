@@ -2,15 +2,16 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
-import { Image } from 'expo-image';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Dimensions, FlatList, Keyboard, Linking, Text as RNText, TextInput as NativeTextInput, Platform, RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, Dimensions, Keyboard, Linking, Text as RNText, TextInput as NativeTextInput, Platform, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { default as Markdown } from 'react-native-markdown-display';
-import { Button, Dialog, Text as PaperText, Portal, SegmentedButtons, Surface, useTheme } from 'react-native-paper';
+import { Button, Dialog, Text as PaperText, Portal, SegmentedButtons, useTheme } from 'react-native-paper';
 import TopBar from '../../components/TopBar';
+import RemoteImage from '../../components/RemoteImage';
+import { needsAuthDownload, previewable } from '../../lib/image-cache';
 import ConfirmDialog, { Em } from '../../components/ConfirmDialog';
 import Field from '../../components/Field';
 import TabSwitcher from '../../components/TabSwitcher';
@@ -210,27 +211,23 @@ const CommitDialog = ({ visible, onDismiss, onPublish, initialMsg, isDraft, init
 };
 
 // Stabilize image rendering in Markdown preview
-const MemoizedMarkdownImage = React.memo(({ uri, headers, alt, theme }: any) => {
+const MemoizedMarkdownImage = React.memo(({ uri, headers, alt, theme, name }: any) => {
     const [aspectRatio, setAspectRatio] = useState<number | null>(null);
+    const [gaveUp, setGaveUp] = useState(false);
+    // Auth headers only ever go to GitHub's API, never to external image hosts.
+    const source = { uri, headers: needsAuthDownload(uri) ? headers : undefined };
+    if (gaveUp || previewable(name || uri) === 'no') return null;
 
     return (
         <View style={{ marginVertical: 16, alignItems: 'center', width: '100%' }}>
-            <Image
-                source={{ uri, headers }}
-                style={{
-                    width: '100%',
-                    aspectRatio: aspectRatio || 16 / 9,
-                    borderRadius: 16,
-                    backgroundColor: theme.colors.surfaceVariant,
-                }}
+            <RemoteImage
+                source={source}
+                name={name}
+                style={{ width: '100%', borderRadius: 16 }}
+                aspectRatio={aspectRatio || 16 / 9}
                 contentFit="contain"
-                cachePolicy="disk"
-                onLoad={(e) => {
-                    const { width, height } = e.source;
-                    if (width && height) {
-                        setAspectRatio(width / height);
-                    }
-                }}
+                onAspect={setAspectRatio}
+                onGiveUp={() => setGaveUp(true)}
             />
             {alt ? (
                 <PaperText style={{ color: theme.colors.onSurfaceVariant, fontSize: 13, marginTop: 8, fontStyle: 'italic' }}>
@@ -241,6 +238,7 @@ const MemoizedMarkdownImage = React.memo(({ uri, headers, alt, theme }: any) => 
     );
 }, (prev, next) => {
     return prev.uri === next.uri &&
+        prev.name === next.name &&
         prev.alt === next.alt &&
         prev.theme.colors.surfaceVariant === next.theme.colors.surfaceVariant &&
         JSON.stringify(prev.headers) === JSON.stringify(next.headers);
@@ -380,6 +378,7 @@ const AssetsManager = ({ repoPath, staticDir, assetsDir, onInsert }: { repoPath:
                 <ItemMenu
                     ref={assetMenuRef}
                     entriesFor={assetMenuEntries}
+                    titleFor={(item: any) => item?.name}
                     onSelect={(key: string, item: any) => {
                         setSelectedAsset(item);
                         if (key === 'rename') setRenameVisible(true);
@@ -754,6 +753,7 @@ export default function Editor() {
                 <MemoizedMarkdownImage
                     key={node.key}
                     uri={uri}
+                    name={src}
                     headers={imageHeaders}
                     alt={alt}
                     theme={theme}

@@ -1,15 +1,11 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import React, { memo, useEffect } from 'react';
-import { Image, Platform, StyleSheet, View } from 'react-native';
-import { Portal, Surface, Text, useTheme } from 'react-native-paper';
-import Animated, {
-    runOnJS,
-    useAnimatedStyle,
-    useSharedValue,
-    withSpring,
-} from 'react-native-reanimated';
+import { Keyboard, Pressable, StyleSheet } from 'react-native';
+import { Portal, Text, useTheme } from 'react-native-paper';
+import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ExpressiveMotion } from '../constants/motion';
-import { Shape } from '../constants/theme';
+import { Shape, Space } from '../constants/theme';
 
 interface AppToastProps {
     visible: boolean;
@@ -19,65 +15,85 @@ interface AppToastProps {
     duration?: number;
 }
 
-const HIDDEN_Y = -120;
+const HIDE_DROP = 96;
 
-const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3000 }: AppToastProps) => {
+/**
+ * Snackbar at the bottom of the screen (above the keyboard when it's open), in the
+ * theme's tonal colours (dark in dark mode) with a leading status icon; errors use
+ * the error container.
+ * Springs up into place, slides back down; tap to dismiss.
+ */
+const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3200 }: AppToastProps) => {
     const theme = useTheme();
     const insets = useSafeAreaInsets();
-    const translateY = useSharedValue(HIDDEN_Y);
-    const scale = useSharedValue(0.9);
+    const lift = useSharedValue(0); // keyboard height while open
+    const drop = useSharedValue(HIDE_DROP); // 0 = shown
+    const scale = useSharedValue(0.94);
     const opacity = useSharedValue(0);
 
-    // Using primaryContainer for more visibility while respecting Material You
-    const backgroundColor = type === 'error' ? theme.colors.errorContainer : theme.colors.primaryContainer;
-    const textColor = type === 'error' ? theme.colors.onErrorContainer : theme.colors.onPrimaryContainer;
+    // Ride above the keyboard.
+    useEffect(() => {
+        const show = Keyboard.addListener('keyboardDidShow', e => lift.set(withSpring(e.endCoordinates.height, ExpressiveMotion.spatial.tabs)));
+        const hide = Keyboard.addListener('keyboardDidHide', () => lift.set(withSpring(0, ExpressiveMotion.spatial.tabs)));
+        return () => { show.remove(); hide.remove(); };
+    }, [lift]);
 
     useEffect(() => {
         // Only the auto-dismiss path notifies the parent; hiding because the
         // parent already set visible=false must not call back into it.
-        const hide = (notify: boolean) => {
-            translateY.value = withSpring(HIDDEN_Y, ExpressiveMotion.spatial.fast);
-            scale.value = withSpring(0.9, ExpressiveMotion.spatial.fast);
-            opacity.value = withSpring(0, ExpressiveMotion.effects.fast, (finished) => {
+        const hideToast = (notify: boolean) => {
+            drop.set(withSpring(HIDE_DROP, ExpressiveMotion.spatial.tabs));
+            scale.set(withSpring(0.94, ExpressiveMotion.spatial.tabs));
+            opacity.set(withSpring(0, ExpressiveMotion.effects.fast, finished => {
                 if (finished && notify) runOnJS(onDismiss)();
-            });
+            }));
         };
 
         if (!visible) {
-            hide(false);
+            hideToast(false);
             return;
         }
 
-        // Expressive spatial spring: drops in with a small, physical overshoot.
-        translateY.value = withSpring(insets.top + (Platform.OS === 'ios' ? 0 : 10), ExpressiveMotion.spatial.default);
-        scale.value = withSpring(1, ExpressiveMotion.spatial.default);
-        opacity.value = withSpring(1, ExpressiveMotion.effects.default);
+        drop.set(withSpring(0, ExpressiveMotion.spatial.default));
+        scale.set(withSpring(1, ExpressiveMotion.spatial.default));
+        opacity.set(withSpring(1, ExpressiveMotion.effects.default));
 
-        const timer = setTimeout(() => hide(true), duration);
+        const timer = setTimeout(() => hideToast(true), duration);
         return () => clearTimeout(timer);
-    }, [visible, message, insets.top, duration, onDismiss, translateY, scale, opacity]);
+    }, [visible, message, duration, onDismiss, drop, scale, opacity]);
 
-    const animatedStyle = useAnimatedStyle(() => ({
-        transform: [{ translateY: translateY.value }, { scale: scale.value }],
-        opacity: opacity.value,
-        display: opacity.value < 0.01 && translateY.value <= HIDDEN_Y + 1 ? 'none' : 'flex',
-    }));
+    const restingBottom = insets.bottom + Space.edge;
+    const animatedStyle = useAnimatedStyle(() => {
+        const kb = lift.get();
+        const bottom = kb > 0 ? kb + Space.gap : restingBottom;
+        return {
+            transform: [{ translateY: -bottom + drop.get() }, { scale: scale.get() }],
+            opacity: opacity.get(),
+        };
+    });
+
+    const isError = type === 'error';
+    // Tonal colours that follow the theme (dark in dark mode), like the rest of the app.
+    const bg = isError ? theme.colors.errorContainer : theme.colors.secondaryContainer;
+    const fg = isError ? theme.colors.onErrorContainer : theme.colors.onSecondaryContainer;
+    const iconColor = isError ? theme.colors.error : theme.colors.primary;
+    const border = isError ? theme.colors.error : theme.colors.outlineVariant;
+    const icon = isError ? 'alert-circle' : type === 'success' ? 'check-circle' : 'information';
 
     return (
         <Portal>
-            <Animated.View pointerEvents="none" style={[styles.container, animatedStyle]}>
-                <Surface elevation={3} style={[styles.surface, { backgroundColor }]}>
-                    <View style={styles.content}>
-                        <Image
-                            source={require('../assets/images/icon.png')}
-                            style={styles.icon}
-                            resizeMode="contain"
-                        />
-                        <Text style={[styles.text, { color: textColor }]} variant="labelLarge">
-                            {message}
-                        </Text>
-                    </View>
-                </Surface>
+            <Animated.View pointerEvents={visible ? 'box-none' : 'none'} style={[styles.container, animatedStyle]}>
+                <Pressable
+                    onPress={onDismiss}
+                    accessibilityRole="alert"
+                    accessibilityLiveRegion="polite"
+                    style={[styles.snackbar, { backgroundColor: bg, borderColor: border, shadowColor: theme.colors.shadow }]}
+                >
+                    <MaterialCommunityIcons name={icon} size={22} color={iconColor} />
+                    <Text variant="bodyMedium" style={[styles.text, { color: fg }]} numberOfLines={3}>
+                        {message}
+                    </Text>
+                </Pressable>
             </Animated.View>
         </Portal>
     );
@@ -86,34 +102,24 @@ const AppToast = ({ visible, message, type = 'info', onDismiss, duration = 3000 
 const styles = StyleSheet.create({
     container: {
         position: 'absolute',
-        top: 0,
         left: 0,
         right: 0,
+        bottom: 0,
+        paddingHorizontal: Space.edge,
         zIndex: 9999,
-        alignItems: 'center',
+    },
+    snackbar: {
+        minHeight: 52,
+        borderRadius: Shape.large,
         paddingHorizontal: 16,
-    },
-    surface: {
-        borderRadius: Shape.full,
-        paddingHorizontal: 20,
-        paddingVertical: 14,
-        maxWidth: '95%',
-        alignSelf: 'center',
-    },
-    content: {
+        paddingVertical: 12,
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'center',
+        gap: 12,
+        borderWidth: StyleSheet.hairlineWidth,
+        elevation: 6,
     },
-    icon: {
-        width: 20,
-        height: 20,
-        borderRadius: 6,
-        marginRight: 10,
-    },
-    text: {
-        textAlign: 'center',
-    },
+    text: { flex: 1, fontWeight: '500' },
 });
 
 export default memo(AppToast);

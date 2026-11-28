@@ -20,11 +20,6 @@ import { useRepoList } from '../hooks/use-repo-list';
 const GITHUB_CLIENT_ID = 'Ov23liyp3zLl9TB1Clwd';
 const GITHUB_CLIENT_SECRET = 'a03efac4eac7ca537543b68343a8bee65b6cb10b';
 
-const greeting = () => {
-    const h = new Date().getHours();
-    return h < 5 ? 'Writing late tonight?' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
-};
-
 /** One site: centred text, live post/draft counts, tonal colour per position. The last-opened site is the hero. */
 function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { site: string; index: number; hero: boolean; description?: string; onOpen: () => void; onLongPress: () => void }) {
     const theme = useTheme();
@@ -55,11 +50,6 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
         <Animated.View entering={FadeInDown.delay(80 + index * 70).springify().damping(18).stiffness(180)}>
             <PressableScale onPress={onOpen} onLongPress={onLongPress} style={[styles.siteCard, { backgroundColor: bg }, hero && styles.heroCard]}>
                 <View style={[styles.siteInner, hero && { paddingVertical: 32 }]}>
-                    {hero && (
-                        <View style={[styles.chip, { backgroundColor: theme.colors.primary }]}>
-                            <Text variant="labelMedium" style={{ color: theme.colors.onPrimary, fontWeight: '700' }}>Last opened</Text>
-                        </View>
-                    )}
                     <Text variant={hero ? 'headlineSmall' : 'titleLarge'} numberOfLines={1} style={{ color: fg, fontWeight: '800', textAlign: 'center' }}>
                         {url || name}
                     </Text>
@@ -73,7 +63,7 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
                     ) : null}
                     {hero && (
                         <View style={[styles.continuePill, { backgroundColor: theme.colors.primary }]}>
-                            <Text variant="labelLarge" style={{ color: theme.colors.onPrimary, fontWeight: '700' }}>Continue writing  →</Text>
+                            <Text variant="labelLarge" style={{ color: theme.colors.onPrimary, fontWeight: '700' }}>Continue Writing</Text>
                         </View>
                     )}
                 </View>
@@ -98,9 +88,11 @@ export default function Index() {
     const [logoutDialogVisible, setLogoutDialogVisible] = useState(false);
 
     const sites = useMemo(() => {
-        const all = Object.keys(config.repoConfigs || {});
-        return all.sort((a, b) => (a === config.repo ? -1 : b === config.repo ? 1 : a.localeCompare(b)));
-    }, [config.repoConfigs, config.repo]);
+        // Stable alphabetical order by the name shown on the card; recency only changes the highlight.
+        const label = (site: string) =>
+            (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
+        return Object.keys(config.repoConfigs || {}).sort((a, b) => label(a).localeCompare(label(b)));
+    }, [config.repoConfigs]);
 
     const booting = isConfigLoading || isAuthLoading;
     // The site chooser is always the home screen, however many sites there are.
@@ -153,7 +145,6 @@ export default function Index() {
             <TopBar
                 large
                 title="Flux"
-                subtitle={greeting()}
                 actions={[{ icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }]}
                 right={
                     <Menu
@@ -170,9 +161,6 @@ export default function Index() {
                 {sites.length > 0 && (
                     <Animated.View entering={FadeIn.duration(300)} style={styles.sectionHead}>
                         <Text variant="labelLarge" style={{ color: theme.colors.primary, fontWeight: '700', letterSpacing: 0.4 }}>YOUR SITES</Text>
-                        <View style={[styles.countPill, { backgroundColor: theme.colors.primaryContainer }]}>
-                            <Text variant="labelSmall" style={{ color: theme.colors.onPrimaryContainer, fontWeight: '700' }}>{sites.length}</Text>
-                        </View>
                     </Animated.View>
                 )}
                 {sites.map((site, i) => (
@@ -180,7 +168,7 @@ export default function Index() {
                         key={site}
                         site={site}
                         index={i}
-                        hero={i === 0 && site === config.repo}
+                        hero={site === config.repo}
                         description={repoMeta(site)?.description}
                         onOpen={() => openRepo(site)}
                         onLongPress={() => router.push(`/advanced-files?repo=${site}`)}
@@ -225,11 +213,9 @@ const styles = StyleSheet.create({
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16 },
     list: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 12 },
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 4 },
-    countPill: { borderRadius: Shape.full, minWidth: 22, paddingHorizontal: 7, paddingVertical: 2, alignItems: 'center' },
     siteCard: { borderRadius: Shape.extraLarge, overflow: 'hidden' },
     heroCard: { borderRadius: Shape.extraLargeIncreased },
     siteInner: { alignItems: 'center', paddingVertical: 24, paddingHorizontal: 20, gap: 6 },
-    chip: { borderRadius: Shape.full, paddingHorizontal: 12, paddingVertical: 4, marginBottom: 6 },
     statsPill: { borderRadius: Shape.full, paddingHorizontal: 12, paddingVertical: 5, marginTop: 8 },
     continuePill: { borderRadius: Shape.full, paddingHorizontal: 20, paddingVertical: 10, marginTop: 14 },
     emptyState: { paddingTop: 48, paddingHorizontal: 16, alignItems: 'center' },

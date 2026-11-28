@@ -7,15 +7,54 @@ import { useAppNavigation } from '../hooks/use-app-navigation';
 import * as SecureStore from 'expo-secure-store';
 import React, { useCallback, useEffect, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
-import { Dialog, HelperText, IconButton, Portal, SegmentedButtons, Surface, Switch, Text, useTheme } from 'react-native-paper';
+import { Portal, Switch, Text, useTheme } from 'react-native-paper';
 import TopBar from '../components/TopBar';
-import ConfirmDialog, { Em } from '../components/ConfirmDialog';
+import TabSwitcher from '../components/TabSwitcher';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Shape, Space } from '../constants/theme';
+import ConfirmDialog from '../components/ConfirmDialog';
 import Field from '../components/Field';
 import { useAppContext } from '../context/AppContext';
+
+/** A titled group: small accent heading + outlined card, same border as the post cards. */
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+    const theme = useTheme();
+    return (
+        <View style={styles.section}>
+            <Text variant="labelLarge" style={{ color: theme.colors.primary, fontWeight: '700', letterSpacing: 0.4, marginLeft: 4, marginBottom: 8 }}>
+                {title.toUpperCase()}
+            </Text>
+            <View style={[styles.card, { borderColor: theme.colors.outlineVariant }]}>{children}</View>
+        </View>
+    );
+}
+
+/** Toggle row: icon in a tonal circle, title + one-line description, switch. */
+function SwitchRow({ icon, title, description, value, onValueChange }: { icon: string; title: string; description: string; value: boolean; onValueChange: (v: boolean) => void }) {
+    const theme = useTheme();
+    return (
+        <View style={styles.switchRow}>
+            <View style={[styles.iconBubble, { backgroundColor: theme.colors.secondaryContainer }]}>
+                <MaterialCommunityIcons name={icon as any} size={20} color={theme.colors.onSecondaryContainer} />
+            </View>
+            <View style={{ flex: 1 }}>
+                <Text variant="titleSmall" style={{ fontWeight: '700', color: theme.colors.onSurface }}>{title}</Text>
+                <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, marginTop: 2, lineHeight: 17 }}>{description}</Text>
+            </View>
+            <Switch value={value} onValueChange={onValueChange} />
+        </View>
+    );
+}
+
+function Hint({ children }: { children: React.ReactNode }) {
+    const theme = useTheme();
+    return <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, marginTop: 6, marginLeft: 4 }}>{children}</Text>;
+}
 
 export default function Config() {
     const { config, updateRepoConfig, removeRepoConfig, showToast } = useAppContext();
     const theme = useTheme();
+    const insets = useSafeAreaInsets();
     const router = useRouter();
     const { from } = useLocalSearchParams();
     const { openDashboard, backToSites } = useAppNavigation();
@@ -189,175 +228,153 @@ export default function Config() {
         await removeRepoConfig(repoPath);
         showToast('Site removed from Flux', 'success');
         backToSites();
-    }, [repoPath, removeRepoConfig, showToast, backToSites]);
+    }, [repoPath, removeRepoConfig, showToast, backToSites, syncSettingsToGitHub]);
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
             <TopBar
                 title="Site settings"
-                subtitle={repoPath || undefined}
                 onBack={handleBack}
                 actions={[
                     ...(currentRepoConfig ? [{ icon: 'delete-outline', label: 'Remove site', tone: 'danger' as const, onPress: () => setRemoveDialogVisible(true) }] : []),
-                    { icon: 'check', label: 'Save settings', text: 'Save', tone: 'filled' as const, onPress: validateAndSave, disabled: isValidating || !contentDir, loading: isValidating },
+                    { icon: 'content-save-outline', label: 'Save settings', text: 'Save', tone: 'filled' as const, onPress: validateAndSave, disabled: isValidating || !contentDir, loading: isValidating },
                 ]}
             />
 
-            <ScrollView contentContainerStyle={styles.content}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 24, flexWrap: 'wrap', gap: 8 }}>
-                    <Text variant="bodyMedium" style={[styles.subtitle, { color: theme.colors.outline, marginBottom: 0 }]}>
-                        Settings for <Text style={{ fontWeight: 'bold', color: theme.colors.onBackground }}>{repoPath}</Text>
-                    </Text>
+            <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 48 + insets.bottom }]} keyboardShouldPersistTaps="handled">
+                <View style={styles.chips}>
+                    <View style={[styles.chip, { backgroundColor: theme.colors.secondaryContainer }]}>
+                        <MaterialCommunityIcons name="source-repository" size={14} color={theme.colors.onSecondaryContainer} />
+                        <Text variant="labelMedium" style={{ color: theme.colors.onSecondaryContainer, fontWeight: '700' }}>{repoPath}</Text>
+                    </View>
                     {syncSettingsToGitHub && (
-                        <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: theme.colors.primaryContainer, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                            <MaterialCommunityIcons name="sync" size={14} color={theme.colors.onPrimaryContainer} />
-                            <Text variant="labelSmall" style={{ color: theme.colors.onPrimaryContainer, fontWeight: 'bold', lineHeight: 14 }}>GitHub Sync Active</Text>
+                        <View style={[styles.chip, { backgroundColor: theme.colors.primaryContainer }]}>
+                            <MaterialCommunityIcons name="cloud-check-outline" size={14} color={theme.colors.onPrimaryContainer} />
+                            <Text variant="labelMedium" style={{ color: theme.colors.onPrimaryContainer, fontWeight: '700' }}>Synced with GitHub</Text>
                         </View>
                     )}
                 </View>
 
-                <Surface elevation={1} style={{ padding: 16, borderRadius: 20, backgroundColor: theme.colors.surfaceVariant, marginBottom: 24 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <View style={{ flex: 1, paddingRight: 16 }}>
-                            <Text variant="titleMedium" style={{ color: theme.colors.primary, fontWeight: '700' }}>Cloud Settings Sync</Text>
-                            <Text variant="bodySmall" style={{ color: theme.colors.outline, marginTop: 4 }}>
-                                Automatically save and load site settings from a <Text style={{ fontStyle: 'italic' }}>flux.json</Text> file in your GitHub repository root. Disabling this will keep settings local to this device.
-                            </Text>
-                        </View>
-                        <Switch value={syncSettingsToGitHub} onValueChange={setSyncSettingsToGitHub} />
-                    </View>
-                </Surface>
-
-                <View style={styles.inputGroup}>
-                    <Field
-                        surface="screen"
-                        label="Site URL"
-                        value={siteUrl}
-                        onChangeText={setSiteUrl}
-                        mode="flat"
-                        placeholder="e.g. https://example.com"
-                        keyboardType="url"
-                        autoCapitalize="none"
-                        style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
-                        selectionColor={theme.colors.primary}
-                        activeUnderlineColor={theme.colors.primary}
-                        left={<Field.Icon icon="web" />}
+                <Section title="Sync">
+                    <SwitchRow
+                        icon="cloud-sync-outline"
+                        title="Sync settings to GitHub"
+                        description="Keep these settings in flux.json at the repo root, so other devices pick them up."
+                        value={syncSettingsToGitHub}
+                        onValueChange={setSyncSettingsToGitHub}
                     />
-                    <HelperText type="info">Your site's public URL. Used for quick access from the dashboard.</HelperText>
-                </View>
+                </Section>
 
-                <View style={styles.inputGroup}>
-                    <Field
-                        surface="screen"
-                        label="Posts Directory"
-                        value={contentDir}
-                        onChangeText={setContentDir}
-                        mode="flat"
-                        placeholder="e.g. content/posts"
-                        style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
-                        selectionColor={theme.colors.primary}
-                        activeUnderlineColor={theme.colors.primary}
-                        left={<Field.Icon icon="folder-outline" />}
-                    />
-                    <HelperText type="info">Where your markdown files are stored.</HelperText>
-                </View>
-
-                <View style={[styles.inputGroup, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }]}>
-                    <View style={{ flex: 1, paddingRight: 16 }}>
-                        <Text variant="titleMedium" style={{ color: theme.colors.onBackground, fontWeight: '600' }}>Use Static Directory</Text>
-                        <Text variant="bodySmall" style={{ color: theme.colors.outline, marginTop: 4 }}>
-                            Separate content and assets using a framework-like static directory (e.g., Next.js, Zola). Disable for flat Markdown folders (e.g., Obsidian).
-                        </Text>
-                    </View>
-                    <Switch value={useStaticFolder} onValueChange={setUseStaticFolder} />
-                </View>
-
-                {useStaticFolder && (
-                    <View style={styles.inputGroup}>
+                <Section title="Site">
+                    <View>
                         <Field
-                        surface="screen"
-                            label="Static Directory"
-                            value={staticDir}
-                            onChangeText={setStaticDir}
-                            mode="flat"
-                            placeholder="e.g. static"
-                            style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
-                            selectionColor={theme.colors.primary}
-                            activeUnderlineColor={theme.colors.primary}
-                            left={<Field.Icon icon="folder-home-outline" />}
+                            surface="screen"
+                            label="Site URL"
+                            value={siteUrl}
+                            onChangeText={setSiteUrl}
+                            placeholder="https://example.com"
+                            keyboardType="url"
+                            autoCapitalize="none"
+                            left={<Field.Icon icon="web" />}
                         />
-                        <HelperText type="info">The root directory for static files (e.g. 'static' for Zola).</HelperText>
+                        <Hint>Shown on the site list and opened from the dashboard.</Hint>
                     </View>
-                )}
+                </Section>
 
-                <View style={styles.inputGroup}>
-                    <Field
-                        surface="screen"
-                        label={useStaticFolder ? "Assets Directory (relative to Static)" : "Assets Directory (relative to root)"}
-                        value={assetsDir}
-                        onChangeText={setAssetsDir}
-                        mode="flat"
-                        placeholder="e.g. assets"
-                        style={[styles.capsuleInput, { backgroundColor: theme.colors.surfaceVariant }]}
-                        selectionColor={theme.colors.primary}
-                        activeUnderlineColor={theme.colors.primary}
-                        left={<Field.Icon icon="image-outline" />}
-                    />
-                    <HelperText type="info">Where images will be placed. Markdown links will use this path.</HelperText>
-                </View>
-
-                <View style={styles.inputGroup}>
-                    <Field
-                        surface="screen"
-                        label="Post Frontmatter Template"
-                        value={postTemplate}
-                        onChangeText={setPostTemplate}
-                        multiline
-                        placeholder={'---\ntitle: {{title}}\n---'}
-                        textAlignVertical="top"
-                        style={{ minHeight: 168 }}
-                        contentStyle={{ fontFamily: 'monospace', fontSize: 14, lineHeight: 20, paddingTop: 16 }}
-                        selectionColor={theme.colors.primary}
-                    />
-                    <HelperText type="info">Defines the frontmatter for new posts. Use {'{{title}}'}, {'{{date}}'} and {'{{time}}'} as placeholders.</HelperText>
-                </View>
-
-                <View style={[styles.inputGroup, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }]}>
-                    <View style={{ flex: 1, paddingRight: 16 }}>
-                        <Text variant="titleMedium" style={{ color: theme.colors.onBackground, fontWeight: '600' }}>Show All Files</Text>
-                        <Text variant="bodySmall" style={{ color: theme.colors.outline, marginTop: 4 }}>
-                            Show non-markdown and hidden files (e.g. config, scripts, .gitignore) in the Posts tab.
-                        </Text>
+                <Section title="Content">
+                    <View>
+                        <Field
+                            surface="screen"
+                            label="Posts directory"
+                            value={contentDir}
+                            onChangeText={setContentDir}
+                            placeholder="content/posts"
+                            autoCapitalize="none"
+                            left={<Field.Icon icon="folder-outline" />}
+                        />
+                        <Hint>Where your markdown posts live.</Hint>
                     </View>
-                    <Switch value={showAdvancedFiles} onValueChange={setShowAdvancedFiles} />
-                </View>
-
-                <View style={styles.inputGroup}>
-                    <Text variant="titleMedium" style={{ color: theme.colors.onBackground, fontWeight: '600', marginBottom: 8 }}>Sort Order</Text>
-                    <SegmentedButtons
-                        value={sortBy}
-                        onValueChange={(val: any) => setSortBy(val)}
-                        buttons={[
-                            { value: 'alphabetical', label: 'Alphabetical', icon: 'sort-alphabetical-ascending' },
-                            { value: 'recency', label: 'Recency', icon: 'clock-outline' },
-                        ]}
+                    <SwitchRow
+                        icon="folder-home-outline"
+                        title="Use a static directory"
+                        description="For Zola/Hugo-style sites with a separate static folder. Turn off for flat folders (e.g. Obsidian)."
+                        value={useStaticFolder}
+                        onValueChange={setUseStaticFolder}
                     />
-                    <HelperText type="info">Choose how your posts and drafts are ordered in the dashboard.</HelperText>
-                </View>
-
-                <Surface elevation={0} style={{ padding: 16, borderRadius: 20, backgroundColor: theme.colors.primaryContainer + '1A', marginTop: 12, borderStyle: 'dashed', borderWidth: 1, borderColor: theme.colors.primary }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <IconButton icon="information-outline" iconColor={theme.colors.primary} size={24} />
-                        <View style={{ flex: 1 }}>
-                            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, lineHeight: 18 }}>
-                                Long-press the <Text style={{ fontWeight: 'bold' }}>Settings</Text> icon on the dashboard to enter <Text style={{ fontWeight: 'bold' }}>Advanced Mode</Text> for full repository file management. Long-press the <Text style={{ fontWeight: 'bold' }}>Globe</Text> icon to visit the GitHub repository.
-                                {"\n\n"}
-                                <Text>Long-press any repository in the repo listing to open it directly in File Management mode, even if it's not setup as a site.</Text>
-                            </Text>
+                    {useStaticFolder && (
+                        <View>
+                            <Field
+                                surface="screen"
+                                label="Static directory"
+                                value={staticDir}
+                                onChangeText={setStaticDir}
+                                placeholder="static"
+                                autoCapitalize="none"
+                                left={<Field.Icon icon="folder-home-outline" />}
+                            />
+                            <Hint>Root folder for static files.</Hint>
                         </View>
+                    )}
+                    <View>
+                        <Field
+                            surface="screen"
+                            label={useStaticFolder ? 'Assets directory (inside static)' : 'Assets directory'}
+                            value={assetsDir}
+                            onChangeText={setAssetsDir}
+                            placeholder="assets"
+                            autoCapitalize="none"
+                            left={<Field.Icon icon="image-outline" />}
+                        />
+                        <Hint>Uploaded images go here; markdown links use this path.</Hint>
                     </View>
-                </Surface>
+                </Section>
 
+                <Section title="New posts">
+                    <View>
+                        <Field
+                            surface="screen"
+                            label="Front matter template"
+                            value={postTemplate}
+                            onChangeText={setPostTemplate}
+                            multiline
+                            placeholder={'---\ntitle: {{title}}\n---'}
+                            textAlignVertical="top"
+                            style={{ minHeight: 168 }}
+                            contentStyle={{ fontFamily: 'monospace', fontSize: 14, lineHeight: 20, paddingTop: 16 }}
+                            selectionColor={theme.colors.primary}
+                        />
+                        <Hint>Placeholders: {'{{title}}'}, {'{{date}}'}, {'{{time}}'}.</Hint>
+                    </View>
+                </Section>
+
+                <Section title="Dashboard">
+                    <SwitchRow
+                        icon="file-eye-outline"
+                        title="Show all files"
+                        description="Include non-markdown and hidden files in the Posts tab."
+                        value={showAdvancedFiles}
+                        onValueChange={setShowAdvancedFiles}
+                    />
+                    <View>
+                        <Text variant="titleSmall" style={{ fontWeight: '700', color: theme.colors.onSurface, marginBottom: 10 }}>Sort posts and drafts</Text>
+                        <TabSwitcher
+                            value={sortBy}
+                            onChange={(val: string) => setSortBy(val as any)}
+                            buttons={[
+                                { value: 'alphabetical', label: 'A–Z', icon: 'sort-alphabetical-ascending' },
+                                { value: 'recency', label: 'Recent', icon: 'clock-outline' },
+                            ]}
+                        />
+                    </View>
+                </Section>
+
+                <View style={[styles.tip, { backgroundColor: theme.colors.tertiaryContainer }]}>
+                    <MaterialCommunityIcons name="lightbulb-on-outline" size={22} color={theme.colors.onTertiaryContainer} />
+                    <Text variant="bodySmall" style={{ flex: 1, color: theme.colors.onTertiaryContainer, lineHeight: 19 }}>
+                        <Text style={{ fontWeight: '700', color: theme.colors.onTertiaryContainer }}>Tips: </Text>
+                        hold the settings button on the dashboard to manage every file in the repo; hold the globe button to open the repo on GitHub; hold a site on the site list to browse its files directly.
+                    </Text>
+                </View>
             </ScrollView>
 
             <Portal>
@@ -377,11 +394,13 @@ export default function Config() {
 
 const styles = StyleSheet.create({
     container: { flex: 1 },
-    content: { padding: 24, paddingBottom: 48 },
-    subtitle: { marginBottom: 24 },
-    inputGroup: { marginBottom: 16 },
-    capsuleInput: {
-        backgroundColor: 'rgba(0,0,0,0.03)',
-    },
+    content: { paddingHorizontal: Space.edge, paddingTop: 4 },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 20 },
+    chip: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: Shape.full, paddingHorizontal: 12, paddingVertical: 6 },
+    section: { marginBottom: 20 },
+    card: { borderWidth: 1, borderRadius: Shape.large, padding: 16, gap: 18 },
+    switchRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+    iconBubble: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
+    tip: { flexDirection: 'row', gap: 12, borderRadius: Shape.large, padding: 16, alignItems: 'flex-start' },
 });
 
