@@ -863,6 +863,8 @@ export default function Editor() {
         return lastSlash > -1 ? relativePath.substring(0, lastSlash) : '';
     }, [isLocalDraft, draft?.dirPath, repoConfig, decodedPath]);
 
+    // A draft made from an existing post remembers that post, so publishing updates it in place.
+    const sourcePath = isLocalDraft ? draft?.sourcePath : (isNew ? undefined : decodedPath);
     const persistDraft = useCallback((id: string, text: string) => {
         saveDraft({
             id,
@@ -871,8 +873,13 @@ export default function Editor() {
             lastModified: new Date().toISOString(),
             repoPath: repoPath || '',
             dirPath: draftDirPath(),
+            sourcePath,
         });
-    }, [saveDraft, title, repoPath, draftDirPath]);
+    }, [saveDraft, title, repoPath, draftDirPath, sourcePath]);
+
+    /** Id for saving this post's edits as a draft: reuse the draft that already holds edits to it. */
+    const draftIdForPost = () =>
+        localDrafts.find(d => d.repoPath === repoPath && d.sourcePath && d.sourcePath === decodedPath)?.id ?? Date.now().toString();
 
     // Continuous local persistence: drafts save themselves, posts keep an autosave of unpublished edits.
     const persistedRef = useRef(initial.content);
@@ -912,7 +919,10 @@ export default function Editor() {
         setIsCommitModalVisible(false);
 
         let cleanPostPath = decodedPath.replace(/^\/+/, '').replace(/\/+/g, '/');
-        if (isLocalDraft) {
+        if (isLocalDraft && draft?.sourcePath) {
+            // Edits to an existing post: publish back over that post.
+            cleanPostPath = draft.sourcePath;
+        } else if (isLocalDraft) {
             const normalized = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
             const dir = draft?.dirPath ? `${repoConfig!.contentDir}/${draft.dirPath}` : repoConfig!.contentDir;
             cleanPostPath = `${dir}/${normalized}.md`.replace(/^\/+/, '').replace(/\/+/g, '/');
@@ -929,12 +939,16 @@ export default function Editor() {
         showToast('Publishing…', 'info');
 
         if (isLocalDraft && draftId) deleteDraft(draftId);
+        // Any other draft holding edits to this post is now superseded.
+        localDrafts
+            .filter(d => d.repoPath === repoPath && d.sourcePath === cleanPostPath && d.id !== draftId)
+            .forEach(d => deleteDraft(d.id));
         // Same screen, new identity (draft/new post -> published post): update params, no transition.
         if (isLocalDraft || isNew) router.setParams({ path: encodeURIComponent(cleanPostPath), new: '' });
     };
 
     const handleSaveLocal = (shouldRedirect = true, silent = false) => {
-        const id = draftId || Date.now().toString();
+        const id = draftId || draftIdForPost();
         persistDraft(id, content);
         if (!silent) showToast('Draft saved', 'success');
         if (!isLocalDraft && shouldRedirect) {
@@ -1059,11 +1073,8 @@ export default function Editor() {
         switchMode('edit');
     };
 
+    // Navigate away. Saving/discarding is decided in the leave dialog before this runs.
     const handleBack = useCallback(async () => {
-        // Auto-save ONLY if it's a draft
-        if (isLocalDraft) handleSaveLocal(false, true);
-        else if (contentRef.current !== remoteRef.current.content) setAutosave(autosaveKey, contentRef.current);
-
         Keyboard.dismiss();
         if (router.canGoBack()) {
             router.back();
@@ -1071,7 +1082,7 @@ export default function Editor() {
             // Fallback to files if we're at the root (prevents closing app)
             router.replace('/files');
         }
-    }, [isLocalDraft, handleSaveLocal, router, autosaveKey]);
+    }, [router]);
 
     // Every way out of the editor (system back/gesture, the app bar arrow) asks first.
     const [leaveVisible, setLeaveVisible] = useState(false);
@@ -1079,9 +1090,41 @@ export default function Editor() {
     const requestLeave = useCallback(() => {
         Keyboard.dismiss();
         Haptics.selectionAsync();
-        setLeaveHasChanges(!isLocalDraft && !isLoading && contentRef.current !== remoteRef.current.content);
+        const changed = isLoading
+            ? false
+            : isLocalDraft
+                ? contentRef.current !== (initialDraftRef.current?.content ?? '') || title !== (initialDraftRef.current?.title ?? title)
+                : contentRef.current !== remoteRef.current.content;
+        setLeaveHasChanges(changed);
         setLeaveVisible(true);
-    }, [isLocalDraft, isLoading]);
+    }, [isLocalDraft, isLoading, title]);
+
+    /** Edits to a post go to Drafts; the post itself stays as published. */
+    const leaveSavingDraft = () => {
+        setLeaveVisible(false);
+        const id = draftIdForPost();
+        persistDraft(id, contentRef.current);
+        clearAutosave(autosaveKey);
+        showToast('Saved to drafts', 'success');
+        handleBack();
+    };
+
+    /** Throw the changes away: nothing is kept on the device. */
+    const leaveDiscarding = () => {
+        setLeaveVisible(false);
+        clearAutosave(autosaveKey);
+        if (isLocalDraft && draftId) {
+            if (isNew || !initialDraftRef.current) deleteDraft(draftId);
+            else saveDraft(initialDraftRef.current);
+        }
+        handleBack();
+    };
+
+    const leaveKeepingDraft = () => {
+        setLeaveVisible(false);
+        handleSaveLocal(false, true);
+        handleBack();
+    };
 
     useEffect(() => {
         const onBackPress = () => {
@@ -1245,13 +1288,28 @@ export default function Editor() {
 
                 <ConfirmDialog
                     visible={leaveVisible}
-                    title="Leave editor?"
-                    message={isLocalDraft ? 'Your draft is saved.' : leaveHasChanges ? 'Unpublished changes stay saved on this device.' : 'Nothing to publish.'}
+                    title={leaveHasChanges ? 'Unsaved changes' : 'Leave editor?'}
+                    message={
+                        !leaveHasChanges
+                            ? (isLocalDraft ? 'Your draft is saved.' : 'Nothing to publish.')
+                            : isLocalDraft
+                                ? 'Keep these changes in the draft, or discard them?'
+                                : isMarkdown
+                                    ? 'Publish them, keep them as a draft, or discard them.'
+                                    : 'Publish them or discard them.'
+                    }
                     cancelLabel="Stay"
                     confirmLabel="Leave"
-                    extraActions={leaveHasChanges ? [{ label: 'Publish', onPress: () => { setLeaveVisible(false); setIsCommitModalVisible(true); } }] : undefined}
                     onDismiss={() => setLeaveVisible(false)}
                     onConfirm={() => { setLeaveVisible(false); handleBack(); }}
+                    stackedActions={!leaveHasChanges ? undefined : isLocalDraft ? [
+                        { label: 'Keep draft', icon: 'content-save-outline', tone: 'filled', onPress: leaveKeepingDraft },
+                        { label: 'Discard changes', icon: 'delete-outline', tone: 'danger', onPress: leaveDiscarding },
+                    ] : [
+                        { label: 'Publish', icon: 'cloud-upload-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); setIsCommitModalVisible(true); } },
+                        ...(isMarkdown ? [{ label: 'Save as draft', icon: 'file-document-edit-outline', tone: 'tonal' as const, onPress: leaveSavingDraft }] : []),
+                        { label: 'Discard changes', icon: 'delete-outline', tone: 'danger' as const, onPress: leaveDiscarding },
+                    ]}
                 />
 
                 <CommitDialog

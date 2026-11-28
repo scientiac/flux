@@ -18,10 +18,12 @@ type Props = {
     cancelLabel?: string;
     /** Optional middle actions, e.g. "Publish" on the leave-editor dialog. */
     extraActions?: { label: string; onPress: () => void }[];
+    /** Several real choices: full-width buttons stacked vertically (replaces confirm/extra buttons). */
+    stackedActions?: { label: string; icon?: string; tone?: 'filled' | 'tonal' | 'danger'; onPress: () => void }[];
 };
 
 /** Compact Material 3 confirmation dialog: short title, one or two lines, text buttons. */
-export default function ConfirmDialog({ visible, title, message, confirmLabel, onConfirm, onDismiss, destructive, holdToConfirm, cancelLabel = 'Cancel', extraActions }: Props) {
+export default function ConfirmDialog({ visible, title, message, confirmLabel, onConfirm, onDismiss, destructive, holdToConfirm, cancelLabel = 'Cancel', extraActions, stackedActions }: Props) {
     const theme = useTheme();
     const confirm = () => {
         Haptics.impactAsync(destructive ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light);
@@ -35,6 +37,27 @@ export default function ConfirmDialog({ visible, title, message, confirmLabel, o
                     <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>{message}</Text>
                 ) : message}
             </Dialog.Content>
+            {stackedActions ? (
+                <Dialog.Actions style={styles.stacked}>
+                    {stackedActions.map(a => (
+                        <Button
+                            key={a.label}
+                            icon={a.icon}
+                            mode={a.tone === 'filled' ? 'contained' : a.tone === 'tonal' ? 'contained-tonal' : 'text'}
+                            textColor={a.tone === 'danger' ? theme.colors.error : undefined}
+                            onPress={() => {
+                                Haptics.impactAsync(a.tone === 'danger' ? Haptics.ImpactFeedbackStyle.Medium : Haptics.ImpactFeedbackStyle.Light);
+                                a.onPress();
+                            }}
+                            style={styles.stackedButton}
+                            contentStyle={{ height: 44 }}
+                        >
+                            {a.label}
+                        </Button>
+                    ))}
+                    <Button onPress={onDismiss} style={styles.stackedButton} contentStyle={{ height: 44 }}>{cancelLabel}</Button>
+                </Dialog.Actions>
+            ) : (
             <Dialog.Actions style={styles.actions}>
                 <Button onPress={onDismiss}>{cancelLabel}</Button>
                 {extraActions?.map(a => <Button key={a.label} onPress={a.onPress}>{a.label}</Button>)}
@@ -47,6 +70,7 @@ export default function ConfirmDialog({ visible, title, message, confirmLabel, o
                     {holdToConfirm ? `Hold to ${confirmLabel.toLowerCase()}` : confirmLabel}
                 </Button>
             </Dialog.Actions>
+            )}
         </Dialog>
     );
 }
@@ -62,4 +86,6 @@ const styles = StyleSheet.create({
     title: { fontSize: 20, lineHeight: 26, marginTop: 20 },
     content: { paddingBottom: 8 },
     actions: { paddingTop: 0 },
+    stacked: { flexDirection: 'column', alignItems: 'stretch', paddingTop: 4, paddingHorizontal: 16, paddingBottom: 16, gap: 6 },
+    stackedButton: { borderRadius: Shape.full, marginLeft: 0 },
 });

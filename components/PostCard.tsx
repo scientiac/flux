@@ -18,6 +18,8 @@ type Props = {
     /** The image's path as written in the post (blob URLs don't carry a filename). */
     imageName?: string;
     meta?: string;
+    /** Show the footer text in the accent colour (e.g. "Unpublished draft"). */
+    metaAccent?: boolean;
     pending?: boolean;
     icon?: string;
     onPress: () => void;
@@ -28,7 +30,7 @@ type Props = {
  * Keep-style note card, M3 outlined card with the filename notched into the
  * top border. Fixed image ratio keeps masonry layout stable while images load.
  */
-function PostCard({ label, preview, image: imageSource, imageName, meta, pending, icon, onPress, onMenu }: Props) {
+function PostCard({ label, preview, image: imageSource, imageName, meta, metaAccent, pending, icon, onPress, onMenu }: Props) {
     const theme = useTheme();
     // Only things that can't be previewed (a video/PDF link, an external URL that keeps failing)
     // are left out; repo images show a loader in their slot until they arrive.
@@ -87,7 +89,7 @@ function PostCard({ label, preview, image: imageSource, imageName, meta, pending
                 </View>
                 {/* Actions: tinted footer strip, divided by a hairline. */}
                 <View style={[styles.footer, { backgroundColor: shadeStrong, borderTopColor: shadeStrong }]}>
-                    <Text variant="labelSmall" numberOfLines={1} style={{ flex: 1, color: pending ? theme.colors.primary : tone.fg, opacity: pending ? 1 : 0.75 }}>
+                    <Text variant="labelSmall" numberOfLines={1} style={{ flex: 1, color: pending || metaAccent ? theme.colors.primary : tone.fg, opacity: pending || metaAccent ? 1 : 0.75, fontWeight: metaAccent ? '700' : undefined }}>
                         {pending ? 'Syncing…' : meta}
                     </Text>
                     <IconButton icon="dots-vertical" size={18} iconColor={tone.fg} onPress={onMenu} style={styles.dots} accessibilityLabel={`More for ${label}`} />

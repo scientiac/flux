@@ -27,6 +27,8 @@ export interface Draft {
     lastModified: string;
     repoPath: string;
     dirPath?: string;
+    /** Set when the draft holds unpublished edits to an existing post (repo path of that post). */
+    sourcePath?: string;
 }
 
 export interface AppContextType {

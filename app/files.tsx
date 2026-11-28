@@ -415,10 +415,11 @@ export default function Files() {
         const draftDir = selectedDraft.dirPath !== undefined
             ? `${repoConfig.contentDir}/${selectedDraft.dirPath}`.replace(/\/+/g, '/').replace(/\/$/, '')
             : (currentDir ? `${repoConfig.contentDir}/${currentDir}` : repoConfig.contentDir).replace(/\/+/g, '/');
-        const cleanPostPath = `${draftDir}/${extFilename}`.replace(/^\/+/, '').replace(/\/+/g, '/');
+        // Edits to an existing post go back over that post; new drafts get a file from their title.
+        const cleanPostPath = selectedDraft.sourcePath ?? `${draftDir}/${extFilename}`.replace(/^\/+/, '').replace(/\/+/g, '/');
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        await putText(repoPath, cleanPostPath, selectedDraft.content, commitMsg, `Published ${extFilename}`);
+        await putText(repoPath, cleanPostPath, selectedDraft.content, commitMsg, `Published ${cleanPostPath.split('/').pop()}`);
         deleteDraft(selectedDraft.id);
         setSelectedDraft(null);
         switchTab('posts');
@@ -703,7 +704,8 @@ export default function Files() {
                 image={image}
                 imageName={kind === 'markdown' ? preview?.image : item.name}
                 icon={kind === 'markdown' ? undefined : 'file-outline'}
-                meta={item.lastModified ? formatRelativeDate(item.lastModified) : undefined}
+                meta={draftedPaths.has(item.path) ? 'Unpublished draft' : item.lastModified ? formatRelativeDate(item.lastModified) : undefined}
+                metaAccent={draftedPaths.has(item.path)}
                 pending={item.isPending}
                 onMenu={(e) => openMenu(e, 'post', item)}
                 onPress={isEditable(kind)
@@ -733,14 +735,18 @@ export default function Files() {
     const renderDraftCard = ({ item }: { item: any }) => {
         const preview = previewOf(`draft:${item.id}:${item.lastModified}`, item.content || '');
         const image = preview.image && repoPath ? imageSource(preview.image, repoPath, snap, repoConfig, assetHeaders) : undefined;
-        const slug = (item.title ? item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled') + '.md';
+        const slug = item.sourcePath
+            ? item.sourcePath.split('/').pop()!
+            : (item.title ? item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled') + '.md';
         return (
             <PostCard
                 label={slug}
                 preview={preview}
                 image={image}
                 imageName={preview.image}
-                meta={`${formatRelativeDate(item.lastModified)}${item.dirPath ? ` · ${item.dirPath}` : ''}`}
+                meta={item.sourcePath
+                    ? `Edit of ${item.sourcePath.split('/').pop()} · ${formatRelativeDate(item.lastModified)}`
+                    : `${formatRelativeDate(item.lastModified)}${item.dirPath ? ` · ${item.dirPath}` : ''}`}
                 onMenu={(e) => openMenu(e, 'draft', item)}
                 onPress={() => router.push(`/editor/draft_${item.id}`)}
             />
@@ -770,6 +776,13 @@ export default function Files() {
 
         return [...dirs, ...posts];
     }, [files, searchQuery, repoConfig?.showAdvancedFiles, repoConfig?.sortBy]);
+    // Posts that have unpublished edits sitting in Drafts.
+    const draftedPaths = useMemo(
+        () => new Set(localDrafts.filter(d => d.repoPath === repoPath && d.sourcePath).map(d => d.sourcePath!)),
+        [localDrafts, repoPath],
+    );
+    // Re-render cards when previews arrive or a post gains/loses its draft marker.
+    const postsExtra = useMemo(() => ({ bodiesVersion, draftedPaths }), [bodiesVersion, draftedPaths]);
     const postFolders = useMemo(() => filteredFiles.filter(f => f._isDir), [filteredFiles]);
     const postCards = useMemo(() => filteredFiles.filter(f => !f._isDir), [filteredFiles]);
     const filteredAssets = useMemo(() => assets.filter(a => a.name.toLowerCase().includes(searchQuery.toLowerCase())), [assets, searchQuery]);
@@ -830,7 +843,7 @@ export default function Files() {
                             masonry
                             numColumns={2}
                             data={postCards}
-                            extraData={bodiesVersion}
+                            extraData={postsExtra}
                             keyExtractor={postKeyExtractor}
                             renderItem={renderPostCard}
                             contentContainerStyle={styles.cardGrid}
