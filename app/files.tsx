@@ -1038,7 +1038,7 @@ export default function Files() {
                 />
                 <ExpressiveFab
                     icon={mode === 'assets' ? 'image-plus' : mode === 'drafts' ? 'pencil-plus' : 'plus'}
-                    label={mode === 'posts' ? 'New post' : mode === 'drafts' ? 'New draft' : 'Upload'}
+                    label={mode === 'posts' ? 'New Post' : mode === 'drafts' ? 'New Draft' : 'Upload'}
                     onPress={handleAction}
                 />
             </View>
