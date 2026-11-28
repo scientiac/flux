@@ -45,9 +45,9 @@
      inkscape:pageopacity="0.0"
      inkscape:pagecheckerboard="true"
      inkscape:deskcolor="#d1d1d1"
-     inkscape:zoom="8.707031"
-     inkscape:cx="-0.34454913"
-     inkscape:cy="23.88874"
+     inkscape:zoom="17.414062"
+     inkscape:cx="14.442351"
+     inkscape:cy="25.381786"
      inkscape:window-width="2880"
      inkscape:window-height="1760"
      inkscape:window-x="-12"
@@ -64,7 +64,7 @@
        bleed="0" />
   </sodipodi:namedview>
   <path
-     style="fill:#ffffff;fill-opacity:0.976471;stroke:#000000;stroke-width:0"
+     style="fill:#00aa88;fill-opacity:1;stroke:#000000;stroke-width:0"
      id="rect2"
      width="45"
      height="45"
@@ -78,14 +78,6 @@
   <g
      id="g3"
      transform="matrix(0.09008655,0,0,0.09008655,-9.4160416,-9.4162106)">
-    <circle
-       style="fill:#00aa88;stroke-width:0.760877"
-       id="path2"
-       cx="791.24335"
-       cy="278.04025"
-       r="117.93736"
-       inkscape:label="background"
-       transform="matrix(1.4361615,0,0,1.4361615,-795.01991,-57.977349)" />
     <circle
        style="fill:#d4ff2a;stroke-width:1.02068"
        id="path3"

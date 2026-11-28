@@ -77,6 +77,190 @@
          offset="0"
          id="stop8" />
     </linearGradient>
+    <clipPath
+       clipPathUnits="userSpaceOnUse"
+       id="clipPath2">
+      <g
+         id="g24">
+        <circle
+           style="fill:#ffffff;stroke-width:0.928802"
+           id="circle2"
+           cx="676.93585"
+           cy="342.23367"
+           r="38.603703" />
+        <circle
+           style="fill:#cccccc;stroke-width:1.26577"
+           id="circle3"
+           cx="766.92267"
+           cy="325.37949"
+           r="52.6091" />
+        <circle
+           style="fill:#999999;stroke-width:1.09402"
+           id="circle4"
+           cx="887.30316"
+           cy="281.35648"
+           r="45.470669" />
+        <circle
+           style="fill:#ececec;stroke-width:1.51208"
+           id="circle5"
+           cx="782.39221"
+           cy="199.00522"
+           r="62.846542" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.513151"
+           id="circle6"
+           cx="820.75446"
+           cy="274.39404"
+           r="21.328011" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.261573"
+           id="circle7"
+           cx="827.5271"
+           cy="306.16644"
+           r="10.871723" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.330419"
+           id="ellipse7"
+           cx="844.60205"
+           cy="324.06729"
+           rx="13.786552"
+           ry="13.679912" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.149833"
+           id="ellipse8"
+           cx="825.31793"
+           cy="333.60504"
+           rx="6.2517409"
+           ry="6.2033825" />
+        <ellipse
+           style="fill:#666666;stroke-width:0.0983192"
+           id="ellipse9"
+           cx="823.7182"
+           cy="323.33679"
+           rx="4.1023135"
+           ry="4.070581" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.0581194"
+           id="ellipse10"
+           cx="829.03497"
+           cy="319.40097"
+           rx="2.4341128"
+           ry="2.3972361" />
+        <circle
+           style="fill:#b3b3b3;stroke-width:0.143041"
+           id="circle10"
+           cx="794.09283"
+           cy="267.00992"
+           r="5.9452038" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.150306"
+           id="ellipse11"
+           cx="781.73627"
+           cy="267.90994"
+           rx="6.3006706"
+           ry="6.1940303" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.08799"
+           id="ellipse12"
+           cx="795.39648"
+           cy="276.45142"
+           rx="3.7332966"
+           ry="3.582485" />
+        <ellipse
+           style="fill:#ffffff;stroke-width:0.0689322"
+           id="ellipse13"
+           cx="788.62946"
+           cy="274.1138"
+           rx="2.9247015"
+           ry="2.8065538" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.256735"
+           id="circle13"
+           cx="793.27319"
+           cy="382.98853"
+           r="10.670641" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.140622"
+           id="circle14"
+           cx="804.435"
+           cy="370.59302"
+           r="5.8446622" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.0994986"
+           id="circle15"
+           cx="807.91986"
+           cy="379.93314"
+           r="4.1354613"
+           inkscape:transform-center-x="1.7980441"
+           inkscape:transform-center-y="-0.62539989" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.069261"
+           id="circle16"
+           cx="813.63623"
+           cy="384.77527"
+           r="2.8786962"
+           inkscape:transform-center-x="1.2516235"
+           inkscape:transform-center-y="-0.43534542" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.0571659"
+           id="circle17"
+           cx="806.09137"
+           cy="386.36432"
+           r="2.3759902"
+           inkscape:transform-center-x="1.0330479"
+           inkscape:transform-center-y="-0.35932598" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.0284402"
+           id="circle18"
+           cx="809.55682"
+           cy="385.12018"
+           r="1.1820633"
+           inkscape:transform-center-x="0.51395683"
+           inkscape:transform-center-y="-0.17873989" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.0220903"
+           id="circle19"
+           cx="810.51984"
+           cy="387.19891"
+           r="0.91814262"
+           inkscape:transform-center-x="0.39921626"
+           inkscape:transform-center-y="-0.13882122" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.0151357"
+           id="circle20"
+           cx="808.93402"
+           cy="387.59879"
+           r="0.62908661"
+           inkscape:transform-center-x="0.27354014"
+           inkscape:transform-center-y="-0.095108663" />
+        <circle
+           style="fill:#ffffff;stroke-width:0.00848342"
+           id="circle21"
+           cx="809.13116"
+           cy="386.61102"
+           r="0.35259825"
+           inkscape:transform-center-x="0.15331146"
+           inkscape:transform-center-y="-0.053313394" />
+        <circle
+           style="fill:#f2f2f2;stroke-width:0.670515"
+           id="circle22"
+           cx="838.07294"
+           cy="365.24982"
+           r="27.868603" />
+        <circle
+           style="fill:#666666;stroke-width:0.58157"
+           id="circle23"
+           cx="763.84985"
+           cy="401.93375"
+           r="24.171749" />
+        <circle
+           style="fill:#e6e6e6;stroke-width:0.608938"
+           id="circle24"
+           cx="812.76288"
+           cy="413.42084"
+           r="25.309242" />
+      </g>
+    </clipPath>
   </defs>
   <sodipodi:namedview
      id="namedview1"
@@ -88,14 +272,14 @@
      inkscape:pagecheckerboard="0"
      inkscape:deskcolor="#d1d1d1"
      inkscape:zoom="1.1313568"
-     inkscape:cx="277.54286"
-     inkscape:cy="471.99964"
+     inkscape:cx="277.98481"
+     inkscape:cy="472.88353"
      inkscape:window-width="2880"
      inkscape:window-height="1760"
      inkscape:window-x="-12"
      inkscape:window-y="-12"
      inkscape:window-maximized="1"
-     inkscape:current-layer="g3">
+     inkscape:current-layer="g1">
     <inkscape:page
        x="0"
        y="0"
@@ -118,184 +302,8 @@
          cx="779.45343"
          cy="289.90985"
          r="154.13045"
-         inkscape:label="background" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.928802"
-         id="path3"
-         cx="676.93585"
-         cy="342.23367"
-         r="38.603703" />
-      <circle
-         style="fill:#cccccc;stroke-width:1.26577"
-         id="path3-8"
-         cx="766.92267"
-         cy="325.37949"
-         r="52.6091" />
-      <circle
-         style="fill:#999999;stroke-width:1.09402"
-         id="path3-8-8"
-         cx="887.30316"
-         cy="281.35648"
-         r="45.470669" />
-      <circle
-         style="fill:#ececec;stroke-width:1.51208"
-         id="path3-8-2"
-         cx="782.39221"
-         cy="199.00522"
-         r="62.846542" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.513151"
-         id="path3-8-2-1"
-         cx="820.75446"
-         cy="274.39404"
-         r="21.328011" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.261573"
-         id="path3-8-2-1-7"
-         cx="827.5271"
-         cy="306.16644"
-         r="10.871723" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.330419"
-         id="path3-8-2-1-7-66"
-         cx="844.60205"
-         cy="324.06729"
-         rx="13.786552"
-         ry="13.679912" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.149833"
-         id="path3-8-2-1-7-66-9"
-         cx="825.31793"
-         cy="333.60504"
-         rx="6.2517409"
-         ry="6.2033825" />
-      <ellipse
-         style="fill:#666666;stroke-width:0.0983192"
-         id="path3-8-2-1-7-66-9-8"
-         cx="823.7182"
-         cy="323.33679"
-         rx="4.1023135"
-         ry="4.070581" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.0581194"
-         id="path3-8-2-1-7-66-9-8-1"
-         cx="829.03497"
-         cy="319.40097"
-         rx="2.4341128"
-         ry="2.3972361" />
-      <circle
-         style="fill:#b3b3b3;stroke-width:0.143041"
-         id="path3-8-2-1-7-6"
-         cx="794.09283"
-         cy="267.00992"
-         r="5.9452038" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.150306"
-         id="path3-8-2-1-7-6-3"
-         cx="781.73627"
-         cy="267.90994"
-         rx="6.3006706"
-         ry="6.1940303" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.08799"
-         id="path3-8-2-1-7-6-0"
-         cx="795.39648"
-         cy="276.45142"
-         rx="3.7332966"
-         ry="3.582485" />
-      <ellipse
-         style="fill:#ffffff;stroke-width:0.0689322"
-         id="path3-8-2-1-7-6-0-4"
-         cx="788.62946"
-         cy="274.1138"
-         rx="2.9247015"
-         ry="2.8065538" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.256735"
-         id="path3-8-2-1-7-9"
-         cx="793.27319"
-         cy="382.98853"
-         r="10.670641" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.140622"
-         id="path3-8-2-1-7-9-5"
-         cx="804.435"
-         cy="370.59302"
-         r="5.8446622" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.0994986"
-         id="path3-8-2-1-7-9-5-2"
-         cx="807.91986"
-         cy="379.93314"
-         r="4.1354613"
-         inkscape:transform-center-x="1.7980441"
-         inkscape:transform-center-y="-0.62539989" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.069261"
-         id="path3-8-2-1-7-9-5-2-1"
-         cx="813.63623"
-         cy="384.77527"
-         r="2.8786962"
-         inkscape:transform-center-x="1.2516235"
-         inkscape:transform-center-y="-0.43534542" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.0571659"
-         id="path3-8-2-1-7-9-5-2-1-7"
-         cx="806.09137"
-         cy="386.36432"
-         r="2.3759902"
-         inkscape:transform-center-x="1.0330479"
-         inkscape:transform-center-y="-0.35932598" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.0284402"
-         id="path3-8-2-1-7-9-5-2-1-7-7"
-         cx="809.55682"
-         cy="385.12018"
-         r="1.1820633"
-         inkscape:transform-center-x="0.51395683"
-         inkscape:transform-center-y="-0.17873989" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.0220903"
-         id="path3-8-2-1-7-9-5-2-1-7-7-9"
-         cx="810.51984"
-         cy="387.19891"
-         r="0.91814262"
-         inkscape:transform-center-x="0.39921626"
-         inkscape:transform-center-y="-0.13882122" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.0151357"
-         id="path3-8-2-1-7-9-5-2-1-7-7-9-0"
-         cx="808.93402"
-         cy="387.59879"
-         r="0.62908661"
-         inkscape:transform-center-x="0.27354014"
-         inkscape:transform-center-y="-0.095108663" />
-      <circle
-         style="fill:#ffffff;stroke-width:0.00848342"
-         id="path3-8-2-1-7-9-5-2-1-7-7-9-0-0"
-         cx="809.13116"
-         cy="386.61102"
-         r="0.35259825"
-         inkscape:transform-center-x="0.15331146"
-         inkscape:transform-center-y="-0.053313394" />
-      <circle
-         style="fill:#f2f2f2;stroke-width:0.670515"
-         id="path3-8-5"
-         cx="838.07294"
-         cy="365.24982"
-         r="27.868603" />
-      <circle
-         style="fill:#666666;stroke-width:0.58157"
-         id="path3-8-5-1"
-         cx="763.84985"
-         cy="401.93375"
-         r="24.171749" />
-      <circle
-         style="fill:#e6e6e6;stroke-width:0.608938"
-         id="path3-8-5-1-7"
-         cx="812.76288"
-         cy="413.42084"
-         r="25.309242" />
+         inkscape:label="background"
+         clip-path="url(#clipPath2)" />
     </g>
   </g>
 </svg>

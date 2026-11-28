@@ -45,14 +45,14 @@
      inkscape:pagecheckerboard="0"
      inkscape:deskcolor="#d1d1d1"
      inkscape:zoom="1.1313568"
-     inkscape:cx="327.92484"
-     inkscape:cy="354.44168"
+     inkscape:cx="327.48289"
+     inkscape:cy="355.32557"
      inkscape:window-width="2880"
      inkscape:window-height="1760"
      inkscape:window-x="-12"
      inkscape:window-y="-12"
      inkscape:window-maximized="1"
-     inkscape:current-layer="svg1">
+     inkscape:current-layer="g3-7">
     <inkscape:page
        x="0"
        y="0"
@@ -74,13 +74,12 @@
      id="g3-7"
      transform="translate(1.9677948e-5,1.3483025e-4)">
     <circle
-       style="fill:#00aa88;stroke-width:0.760877"
+       style="fill:#00aa88;stroke-width:1.39783"
        id="path2"
-       cx="791.24335"
-       cy="278.04025"
-       r="117.93736"
-       inkscape:label="background"
-       transform="matrix(1.4361615,0,0,1.4361615,-795.01991,-57.977349)" />
+       cx="341.33331"
+       cy="341.33334"
+       r="216.66545"
+       inkscape:label="background" />
     <circle
        style="fill:#d4ff2a;stroke-width:1.02068"
        id="path3"
