@@ -41,3 +41,7 @@ app-example
 # generated native folders
 /ios
 /android
+
+# Windows download metadata (created when copying files into WSL)
+*:Zone.Identifier
+*Zone.Identifier
