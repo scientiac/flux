@@ -2,7 +2,7 @@
   "expo": {
     "name": "Flux",
     "slug": "flux",
-    "version": "2.5.0",
+    "version": "2.6.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "flux",
@@ -17,7 +17,7 @@
       "predictiveBackGestureEnabled": true,
       "package": "com.scientiac.flux",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 20500
+      "versionCode": 20600
     },
     "web": {
       "output": "static",
