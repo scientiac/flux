@@ -1,7 +1,7 @@
 # Flux
 
 <p align="center">
-  <img src="assets/images/android-icon-foreground.svg" />
+  <img src="assets/images/favicon.svg" width="120" alt="App Icon" />
 </p>
 
 A react native app to update blog posts for markdown based github hosted SSG.
