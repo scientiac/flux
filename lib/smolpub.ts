@@ -36,7 +36,7 @@ export type SmolPost = {
 };
 
 /** `domain`: custom domain attached in smol.pub → Settings → Domain (serves Web + Gemini; Gopher stays on smol.pub). */
-export type SmolProfile = { username?: string; domain?: string };
+export type SmolProfile = { username?: string; domain?: string; description?: string };
 
 export type SmolStatus = 'unpublished' | 'published' | 'edited';
 
@@ -106,6 +106,7 @@ export async function setSmolProfile(profile: SmolProfile) {
     const clean: SmolProfile = {
         username: profile.username?.trim().toLowerCase().replace(/\.smol\.pub$/, '') || undefined,
         domain: cleanDomain(profile.domain) || undefined,
+        description: profile.description?.trim() || undefined,
     };
     set({ profile: clean });
     await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(clean));

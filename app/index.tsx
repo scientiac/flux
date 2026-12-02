@@ -56,7 +56,7 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
                         {url || name}
                     </Text>
                     <Text variant="bodyMedium" numberOfLines={2} style={{ color: fg, opacity: 0.72, textAlign: 'center' }}>
-                        {url ? site : (description || owner)}
+                        {rc?.description || (url ? site : (description || owner))}
                     </Text>
                     {stats ? (
                         <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
@@ -92,7 +92,7 @@ function SmolPubCard({ index, title, onOpen, onLongPress }: { index: number; tit
                 <View style={styles.siteInner}>
                     <Text variant="titleLarge" numberOfLines={1} style={{ color: fg, fontWeight: '800', textAlign: 'center' }}>{title}</Text>
                     <Text variant="bodyMedium" numberOfLines={1} style={{ color: fg, opacity: 0.72, textAlign: 'center' }}>
-                        Smol Pub journal · Web, Gemini, Gopher
+                        {smol.profile.description || 'Smol Pub journal · Web, Gemini, Gopher'}
                     </Text>
                     <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
                         <Text variant="labelMedium" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>{stats}</Text>

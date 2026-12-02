@@ -25,6 +25,7 @@ export default function SmolPubSettings() {
 
     const [username, setUsername] = useState(smol.profile.username ?? '');
     const [domain, setDomain] = useState(smol.profile.domain ?? '');
+    const [description, setDescription] = useState(smol.profile.description ?? '');
     const [token, setToken] = useState('');
     const [tokenLoaded, setTokenLoaded] = useState(false);
     const [showToken, setShowToken] = useState(false);
@@ -54,7 +55,7 @@ export default function SmolPubSettings() {
     const save = async () => {
         if (!userValid || !domainValid) return;
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        await setSmolProfile({ username: cleanUser, domain: cleanDom });
+        await setSmolProfile({ username: cleanUser, domain: cleanDom, description });
         await setSmolToken(token);
         showToast(token.trim() ? 'Smol Pub connected' : 'Smol Pub settings saved', 'success');
         // First-time setup continues into the journal; otherwise go back where we came from.
@@ -111,6 +112,18 @@ export default function SmolPubSettings() {
                             right={<Field.Affix text=".smol.pub" />}
                         />
                         <Hint>{userValid ? 'Used to show your journal’s addresses and to confirm posts went live.' : 'Only letters, numbers, "-" and "_".'}</Hint>
+                    </View>
+                    <View>
+                        <Field
+                            surface="screen"
+                            label="Description (optional)"
+                            value={description}
+                            onChangeText={setDescription}
+                            placeholder="Notes from the small internet"
+                            maxLength={80}
+                            left={<Field.Icon icon="text-short" />}
+                        />
+                        <Hint>Your own line under the journal&apos;s name on the site list.</Hint>
                     </View>
                     <View>
                         <Field

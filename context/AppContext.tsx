@@ -10,6 +10,8 @@ interface RepoConfig {
     assetsDir: string;
     postTemplate: string;
     siteUrl?: string;
+    /** Your own line under the site's name on the site list. */
+    description?: string;
     showAdvancedFiles?: boolean;
     syncSettingsToGitHub?: boolean;
     sortBy?: 'alphabetical' | 'recency';

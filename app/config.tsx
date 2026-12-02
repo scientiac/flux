@@ -68,6 +68,7 @@ export default function Config() {
     const [assetsDir, setAssetsDir] = useState(currentRepoConfig?.assetsDir || 'assets');
     const [postTemplate, setPostTemplate] = useState(currentRepoConfig?.postTemplate || "+++\ntitle: {{title}}\ndate: {{date}}\ntime: {{time}}\n+++\n\n");
     const [siteUrl, setSiteUrl] = useState(currentRepoConfig?.siteUrl || '');
+    const [description, setDescription] = useState(currentRepoConfig?.description || '');
     const [showAdvancedFiles, setShowAdvancedFiles] = useState(currentRepoConfig?.showAdvancedFiles ?? false);
     const [syncSettingsToGitHub, setSyncSettingsToGitHub] = useState(currentRepoConfig?.syncSettingsToGitHub ?? true);
     const [sortBy, setSortBy] = useState<'alphabetical' | 'recency'>(currentRepoConfig?.sortBy || 'alphabetical');
@@ -82,6 +83,7 @@ export default function Config() {
             setAssetsDir(currentRepoConfig.assetsDir || 'assets');
             setPostTemplate(currentRepoConfig.postTemplate || "+++\ntitle: {{title}}\ndate: {{date}}\ntime: {{time}}\n+++\n\n");
             setSiteUrl(currentRepoConfig.siteUrl || '');
+            setDescription(currentRepoConfig.description || '');
             setShowAdvancedFiles(currentRepoConfig.showAdvancedFiles ?? false);
             setSyncSettingsToGitHub(currentRepoConfig.syncSettingsToGitHub ?? true);
             setSortBy(currentRepoConfig.sortBy || 'alphabetical');
@@ -93,6 +95,7 @@ export default function Config() {
             setAssetsDir('assets');
             setPostTemplate("---\ntitle: {{title}}\ndate: {{date}}\ndraft: true\n---\n\n");
             setSiteUrl('');
+            setDescription('');
             setShowAdvancedFiles(false);
             setSyncSettingsToGitHub(true);
         }
@@ -116,6 +119,7 @@ export default function Config() {
             assetsDir: cleanAssetsDir,
             postTemplate: postTemplate,
             siteUrl: siteUrl.trim(),
+            description: description.trim() || undefined,
             showAdvancedFiles,
             syncSettingsToGitHub,
             sortBy
@@ -187,7 +191,7 @@ export default function Config() {
                 showToast('GitHub sync background task failed', 'error');
             }
         })();
-    }, [repoPath, contentDir, useStaticFolder, staticDir, assetsDir, postTemplate, siteUrl, showAdvancedFiles, syncSettingsToGitHub, sortBy, updateRepoConfig, from, router, openDashboard]);
+    }, [repoPath, contentDir, useStaticFolder, staticDir, assetsDir, postTemplate, siteUrl, description, showAdvancedFiles, syncSettingsToGitHub, sortBy, updateRepoConfig, from, router, openDashboard]);
 
     // Pop (with the proper back animation) instead of replacing the screen.
     const handleBack = useCallback(() => {
@@ -278,6 +282,18 @@ export default function Config() {
                             left={<Field.Icon icon="web" />}
                         />
                         <Hint>Shown on the site list and opened from the dashboard.</Hint>
+                    </View>
+                    <View>
+                        <Field
+                            surface="screen"
+                            label="Description (optional)"
+                            value={description}
+                            onChangeText={setDescription}
+                            placeholder="My sister's art blog"
+                            maxLength={80}
+                            left={<Field.Icon icon="text-short" />}
+                        />
+                        <Hint>Your own line under the site&apos;s name on the site list. Empty shows the repository.</Hint>
                     </View>
                 </Section>
 
