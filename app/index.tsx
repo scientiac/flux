@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import PressableScale from '../components/expressive/PressableScale';
 import { useRepo } from '../lib/repo-store';
-import { statusOf, useSmolPub } from '../lib/smolpub';
+import { journalHost, statusOf, useSmolPub } from '../lib/smolpub';
 import * as Haptics from 'expo-haptics';
 import { Shape } from '../constants/theme';
 import { useAppContext } from '../context/AppContext';
@@ -128,21 +128,21 @@ export default function Index() {
     // The Smol Pub journal joins the list once it's set up (or has posts).
     const smol = useSmolPub();
     const smolEnabled = smol.hasToken || !!smol.profile.username || smol.posts.length > 0;
-    const smolTitle = smol.profile.username ? `${smol.profile.username}.smol.pub` : 'Smol Pub';
+    const smolTitle = journalHost(smol.profile.username, smol.profile.domain) ?? 'Smol Pub';
     const entries = useMemo(() => {
         const label = (site: string) =>
             (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
         const list: ({ kind: 'repo'; site: string; label: string } | { kind: 'smol'; label: string })[] =
-            sites.map(site => ({ kind: 'repo' as const, site, label: label(site) }));
+            token ? sites.map(site => ({ kind: 'repo' as const, site, label: label(site) })) : [];
         if (smolEnabled) list.push({ kind: 'smol', label: smolTitle.toLowerCase() });
         return list.sort((a, b) => a.label.localeCompare(b.label));
-    }, [sites, config.repoConfigs, smolEnabled, smolTitle]);
+    }, [sites, config.repoConfigs, smolEnabled, smolTitle, token]);
     const openSmolPub = () => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         router.push(smolEnabled ? '/smolpub' : { pathname: '/smolpub/settings', params: { setup: '1' } });
     };
 
-    const booting = isConfigLoading || isAuthLoading;
+    const booting = isConfigLoading || isAuthLoading || !smol.loaded;
     // The site chooser is always the home screen, however many sites there are.
     useFocusEffect(useCallback(() => {
         if (!booting) ExpoSplashScreen.hideAsync();
@@ -157,14 +157,15 @@ export default function Index() {
         return <View style={[styles.container, { backgroundColor: theme.colors.background }]} />;
     }
 
-    if (!token) {
+    // Signed out of GitHub and no Smol Pub journal yet: offer both ways in.
+    if (!token && !smolEnabled) {
         return (
             <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
                 <View style={styles.centerContent}>
-                    <Avatar.Icon size={96} icon="github" style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
+                    <Avatar.Icon size={96} icon="feather" style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
                     <Text variant="displaySmall" style={styles.title}>Flux</Text>
                     <Text variant="bodyLarge" style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}>
-                        Write and publish to your GitHub-hosted site.
+                        Write and publish to your GitHub-hosted site or your Smol Pub journal.
                     </Text>
                     <Button
                         mode="contained"
@@ -176,6 +177,19 @@ export default function Index() {
                     >
                         Connect GitHub
                     </Button>
+                    <Button
+                        mode="contained-tonal"
+                        icon="notebook-heart-outline"
+                        onPress={openSmolPub}
+                        style={styles.secondaryButton}
+                        contentStyle={styles.loginButtonContent}
+                        labelStyle={{ fontSize: 16 }}
+                    >
+                        Start with Smol Pub
+                    </Button>
+                    <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center', marginTop: 12 }}>
+                        You can add the other one any time.
+                    </Text>
                     {error && (
                         <View style={[styles.errorBox, { backgroundColor: theme.colors.errorContainer }]}>
                             <Text style={{ color: theme.colors.onErrorContainer, textAlign: 'center' }}>{error}</Text>
@@ -195,9 +209,11 @@ export default function Index() {
                 title="Flux"
                 actions={[
                     { icon: 'notebook-heart-outline', label: 'Smol Pub journal', onPress: openSmolPub },
-                    { icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') },
+                    token
+                        ? { icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }
+                        : { icon: 'github', label: 'Connect GitHub', onPress: () => login() },
                 ]}
-                right={
+                right={!token ? undefined :
                     <Menu
                         visible={menuVisible}
                         onDismiss={() => setMenuVisible(false)}
@@ -234,7 +250,24 @@ export default function Index() {
                     />
                 )))}
 
-                {entries.length === 0 && (
+                {!token && (
+                    <Animated.View entering={FadeInDown.delay(80 + entries.length * 70).springify().damping(18).stiffness(180)}>
+                        <PressableScale onPress={() => login()} style={[styles.siteCard, styles.connectCard, { borderColor: theme.colors.outlineVariant }]}>
+                            <View style={styles.siteInner}>
+                                <Text variant="titleMedium" style={{ color: theme.colors.onSurface, fontWeight: '800', textAlign: 'center' }}>Have a GitHub site?</Text>
+                                <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center' }}>
+                                    Connect GitHub to write for your static site too.
+                                </Text>
+                                <View style={[styles.continuePill, { backgroundColor: theme.colors.secondaryContainer, marginTop: 10 }]}>
+                                    <Text variant="labelLarge" style={{ color: theme.colors.onSecondaryContainer, fontWeight: '700' }}>Connect GitHub</Text>
+                                </View>
+                                {error ? <Text variant="bodySmall" style={{ color: theme.colors.error, textAlign: 'center' }}>{error}</Text> : null}
+                            </View>
+                        </PressableScale>
+                    </Animated.View>
+                )}
+
+                {token && entries.length === 0 && (
                     <Animated.View entering={FadeInDown.springify().damping(18)} style={styles.emptyState}>
                         <Text variant="headlineSmall" style={{ fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>No sites yet</Text>
                         <Text variant="bodyLarge" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center', marginBottom: 24 }}>
@@ -268,6 +301,8 @@ const styles = StyleSheet.create({
     subtitle: { textAlign: 'center', marginTop: 12, lineHeight: 24 },
     loginButton: { marginTop: 48, width: '100%', borderRadius: Shape.full },
     loginButtonContent: { height: 56 },
+    secondaryButton: { marginTop: 12, width: '100%', borderRadius: Shape.full },
+    connectCard: { borderWidth: 1, borderStyle: 'dashed', backgroundColor: 'transparent' },
     errorBox: { marginTop: 16, padding: 12, borderRadius: Shape.medium },
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16 },
     list: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 12 },

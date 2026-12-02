@@ -9,7 +9,7 @@ import RemoteImage from '../RemoteImage';
 const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
 
 /** Renders gemtext (text/gemini) the way smol.pub shows it on the web. */
-function GemtextView({ source, username }: { source: string; username?: string }) {
+function GemtextView({ source, username, domain }: { source: string; username?: string; domain?: string }) {
     const theme = useTheme();
     const lines = useMemo(() => parseGemtext(source), [source]);
 
@@ -43,7 +43,7 @@ function GemtextView({ source, username }: { source: string; username?: string }
                             </View>
                         );
                     case 'link':
-                        return <GemLink key={i} url={l.url} label={l.label} username={username} />;
+                        return <GemLink key={i} url={l.url} label={l.label} username={username} domain={domain} />;
                     case 'blank':
                         return <View key={i} style={{ height: 10 }} />;
                     default:
@@ -54,10 +54,10 @@ function GemtextView({ source, username }: { source: string; username?: string }
     );
 }
 
-function GemLink({ url, label, username }: { url: string; label: string; username?: string }) {
+function GemLink({ url, label, username, domain }: { url: string; label: string; username?: string; domain?: string }) {
     const theme = useTheme();
     const [imageFailed, setImageFailed] = useState(false);
-    const href = resolveGemLink(url, username);
+    const href = resolveGemLink(url, username, domain);
     const scheme = href.split(':')[0].toLowerCase();
 
     // Like smol.pub's web view: links to images are shown as images.

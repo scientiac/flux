@@ -35,7 +35,8 @@ export type SmolPost = {
     publishedCopy?: { title: string; slug: string; body: string };
 };
 
-export type SmolProfile = { username?: string };
+/** `domain`: custom domain attached in smol.pub → Settings → Domain (serves Web + Gemini; Gopher stays on smol.pub). */
+export type SmolProfile = { username?: string; domain?: string };
 
 export type SmolStatus = 'unpublished' | 'published' | 'edited';
 
@@ -102,7 +103,10 @@ export function removeSmolPost(id: string) {
 }
 
 export async function setSmolProfile(profile: SmolProfile) {
-    const clean = { username: profile.username?.trim().toLowerCase().replace(/\.smol\.pub$/, '') || undefined };
+    const clean: SmolProfile = {
+        username: profile.username?.trim().toLowerCase().replace(/\.smol\.pub$/, '') || undefined,
+        domain: cleanDomain(profile.domain) || undefined,
+    };
     set({ profile: clean });
     await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(clean));
 }
@@ -115,6 +119,17 @@ export async function setSmolToken(token: string | null) {
 }
 
 export const getSmolToken = () => SecureStore.getItemAsync(TOKEN_KEY);
+
+/**
+ * Forget the Smol Pub account in this app: token (secure storage), username and domain.
+ * Posts saved on the device are kept unless `deletePosts`. Nothing is touched on smol.pub.
+ */
+export async function disconnectSmolPub({ deletePosts }: { deletePosts: boolean }) {
+    await SecureStore.deleteItemAsync(TOKEN_KEY);
+    await AsyncStorage.removeItem(PROFILE_KEY);
+    if (deletePosts) await AsyncStorage.removeItem(POSTS_KEY);
+    set({ hasToken: false, profile: {}, ...(deletePosts ? { posts: [] } : {}) });
+}
 
 export const newSmolId = () => `smol-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -149,12 +164,36 @@ export function slugify(input: string) {
 /** smol.pub's default slug is the timestamp the post was written on. */
 export const timestampSlug = (d = new Date()) => String(Math.floor(d.getTime() / 1000));
 
-export function journalUrl(username?: string) {
-    return username ? `https://${username}.smol.pub` : undefined;
+/** "https://Example.com/blog/" -> "example.com" (host only). */
+export function cleanDomain(input?: string) {
+    return (input ?? '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').split(/[/?#]/)[0].replace(/\.$/, '');
 }
 
-export function postUrl(username: string | undefined, slug: string) {
-    return username ? `https://${username}.smol.pub/${encodeURIComponent(slug)}` : undefined;
+/** The journal's host: the custom domain if one is attached, else <username>.smol.pub. */
+export function journalHost(username?: string, domain?: string) {
+    return domain || (username ? `${username}.smol.pub` : undefined);
+}
+
+export function journalUrl(username?: string, domain?: string) {
+    const host = journalHost(username, domain);
+    return host ? `https://${host}` : undefined;
+}
+
+export function postUrl(username: string | undefined, slug: string, domain?: string) {
+    const base = journalUrl(username, domain);
+    return base ? `${base}/${encodeURIComponent(slug)}` : undefined;
+}
+
+/** All of a journal's addresses (the manual: Web + Gemini follow the domain, Gopher can't). */
+export function journalAddresses(username?: string, domain?: string) {
+    if (!username && !domain) return [];
+    const host = journalHost(username, domain)!;
+    return [
+        { kind: 'web' as const, url: `https://${host}` },
+        { kind: 'gemini' as const, url: `gemini://${host}` },
+        ...(username ? [{ kind: 'gopher' as const, url: `gopher://smol.pub/1/${username}` }] : []),
+        { kind: 'feed' as const, url: `https://${host}/atom.xml` },
+    ];
 }
 
 // ---------------------------------------------------------------- CLI file format
@@ -228,7 +267,7 @@ async function postForm(path: string, fields: { title: string; slug: string; con
 
 /** Does this post's public page exist? (A plain GET of your journal; null when unknown.) */
 async function pageExists(username: string | undefined, slug: string): Promise<boolean | null> {
-    const url = postUrl(username, slug);
+    const url = postUrl(username, slug, state.profile.domain);
     if (!url) return null;
     try {
         const res = await fetch(url, { method: 'GET', credentials: 'omit' });
@@ -251,7 +290,7 @@ export async function publishSmolPost(post: SmolPost): Promise<PublishResult> {
     const token = (await getSmolToken())?.trim();
     if (!token) throw new SmolPubError('Add your Smol Pub token in Smol Pub settings first.', 'auth');
 
-    const { username } = state.profile;
+    const { username, domain } = state.profile;
     const fields = { ...payloadOf(post), slug: post.slug };
     const update = () => postForm(`/posts/${encodeURIComponent(post.slug)}/update`, fields, token);
     const save = () => postForm('/posts/save', fields, token);
@@ -273,12 +312,12 @@ export async function publishSmolPost(post: SmolPost): Promise<PublishResult> {
         throw new SmolPubError('Smol Pub didn’t accept the token. Copy it again from smol.pub → Settings.', 'auth');
     }
 
-    if (attempt.ok) return { outcome, confirmed: true, url: postUrl(username, post.slug) };
+    if (attempt.ok) return { outcome, confirmed: true, url: postUrl(username, post.slug, domain) };
 
     // No redirect either way (the CLI would also have stopped here). If the post's public page
     // exists, smol.pub has *a* version of it, but we can't be sure it's this one: say so.
     const exists = await pageExists(username, post.slug);
-    if (exists === true) return { outcome, confirmed: false, url: postUrl(username, post.slug) };
+    if (exists === true) return { outcome, confirmed: false, url: postUrl(username, post.slug, domain) };
     throw new SmolPubError(`Smol Pub didn’t accept the post (HTTP ${attempt.status}). Check the token and slug, then try again.`, 'rejected');
 }
 
@@ -333,10 +372,10 @@ export function parseGemtext(src: string): GemLine[] {
 }
 
 /** Resolve a gemtext link against the journal (relative links, schemeless //host links). */
-export function resolveGemLink(url: string, username?: string): string {
+export function resolveGemLink(url: string, username?: string, domain?: string): string {
     if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
     if (url.startsWith('//')) return `https:${url}`;
-    const base = journalUrl(username) ?? SMOLPUB_HOST;
+    const base = journalUrl(username, domain) ?? SMOLPUB_HOST;
     return url.startsWith('/') ? `${base}${url}` : `${base}/${url}`;
 }
 

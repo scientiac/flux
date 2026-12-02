@@ -3,10 +3,10 @@ import { FlashList } from '@shopify/flash-list';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as ExpoSplashScreen from 'expo-splash-screen';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, type GestureResponderEvent, Linking, Pressable, StyleSheet, View } from 'react-native';
-import { Portal, Text, useTheme } from 'react-native-paper';
+import { FAB, Portal, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmDialog, { Em } from '../../components/ConfirmDialog';
 import ExpressiveFab from '../../components/expressive/ExpressiveFab';
@@ -18,8 +18,8 @@ import TopBar from '../../components/TopBar';
 import { Shape } from '../../constants/theme';
 import { useAppContext } from '../../context/AppContext';
 import {
-    fromCliFile, journalUrl, markPublished, newSmolId, postUrl, previewGemtext, publishSmolPost, removeSmolPost, resolveGemLink,
-    slugify, SmolPost, statusOf, timestampSlug, toCliFile, upsertSmolPost, useSmolPub, validate,
+    journalHost, journalUrl, markPublished, newSmolId, postUrl, previewGemtext, publishSmolPost, removeSmolPost, resolveGemLink,
+    SmolPost, statusOf, upsertSmolPost, useSmolPub, validate,
 } from '../../lib/smolpub';
 
 const relative = (iso: string) => {
@@ -38,20 +38,20 @@ export default function SmolPubJournal() {
     const insets = useSafeAreaInsets();
     const { showToast } = useAppContext();
     const smol = useSmolPub();
-    const { username } = smol.profile;
+    const { username, domain } = smol.profile;
     const [query, setQuery] = useState('');
     const [removing, setRemoving] = useState<SmolPost | null>(null);
     const [publishingId, setPublishingId] = useState<string | null>(null);
     const menuRef = useRef<ItemMenuHandle<SmolPost>>(null);
 
     useEffect(() => { ExpoSplashScreen.hideAsync(); }, []);
-    useEffect(() => {
+    useFocusEffect(useCallback(() => {
         const sub = BackHandler.addEventListener('hardwareBackPress', () => {
             if (router.canGoBack()) router.back(); else router.replace('/');
             return true;
         });
         return () => sub.remove();
-    }, [router]);
+    }, [router]));
 
     const posts = useMemo(() => {
         const q = query.toLowerCase();
@@ -60,29 +60,11 @@ export default function SmolPubJournal() {
             .sort((a, b) => (b.publishedAt ?? b.updatedAt).localeCompare(a.publishedAt ?? a.updatedAt));
     }, [smol.posts, query]);
 
-    const createPost = (seed?: { title: string; body: string }) => {
-        const now = new Date();
-        const post: SmolPost = {
-            id: newSmolId(),
-            title: seed?.title ?? '',
-            slug: seed ? slugify(seed.title) || timestampSlug(now) : '',
-            body: seed?.body ?? '',
-            createdAt: now.toISOString(),
-            updatedAt: now.toISOString(),
-        };
+    const createPost = () => {
+        const now = new Date().toISOString();
+        const post: SmolPost = { id: newSmolId(), title: '', slug: '', body: '', createdAt: now, updatedAt: now };
         upsertSmolPost(post);
         router.push({ pathname: '/smolpub/editor', params: { id: post.id } });
-    };
-
-    const importFromClipboard = async () => {
-        const text = await Clipboard.getStringAsync();
-        const parsed = text ? fromCliFile(text) : null;
-        if (!parsed) {
-            showToast('Copy a smolpub.sh file first: "# Title", a blank line, then the post', 'info');
-            return;
-        }
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        createPost(parsed);
     };
 
     const quickPublish = async (post: SmolPost) => {
@@ -105,22 +87,18 @@ export default function SmolPubJournal() {
         const st = statusOf(p);
         return [
             ...(st !== 'published' ? [{ key: 'publish', title: st === 'unpublished' ? 'Publish' : 'Update on smol.pub', icon: 'cloud-upload-outline' }] : []),
-            { key: 'cli', title: 'Copy as smolpub.sh file', icon: 'console' },
-            ...(p.publishedAt && username ? [{ key: 'open', title: 'Open on the web', icon: 'open-in-new' }, { key: 'link', title: 'Copy link', icon: 'link-variant' }] : []),
+            ...(p.publishedAt && (username || domain) ? [{ key: 'open', title: 'Open on the web', icon: 'open-in-new' }, { key: 'link', title: 'Copy link', icon: 'link-variant' }] : []),
             { key: 'remove', title: 'Remove from device', icon: 'delete-outline', destructive: true },
         ];
-    }, [username]);
+    }, [username, domain]);
 
     const onMenu = useCallback(async (key: string, p: SmolPost) => {
         if (key === 'publish') quickPublish(p);
-        else if (key === 'cli') {
-            await Clipboard.setStringAsync(toCliFile(p));
-            showToast(`Copied. Save it as "${p.slug || 'post'}" and run smolpub.sh`, 'success');
-        } else if (key === 'open') Linking.openURL(postUrl(username, p.publishedSlug ?? p.slug)!);
-        else if (key === 'link') { await Clipboard.setStringAsync(postUrl(username, p.publishedSlug ?? p.slug)!); showToast('Link copied', 'success'); }
+        else if (key === 'open') Linking.openURL(postUrl(username, p.publishedSlug ?? p.slug, domain)!);
+        else if (key === 'link') { await Clipboard.setStringAsync(postUrl(username, p.publishedSlug ?? p.slug, domain)!); showToast('Link copied', 'success'); }
         else setRemoving(p);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [username, smol.hasToken]);
+    }, [username, domain, smol.hasToken]);
 
     const openMenu = (e: GestureResponderEvent, p: SmolPost) => {
         Haptics.selectionAsync();
@@ -130,7 +108,7 @@ export default function SmolPubJournal() {
     const renderPost = ({ item }: { item: SmolPost }) => {
         const st = statusOf(item);
         const { text, image } = previewGemtext(item.body);
-        const img = image ? resolveGemLink(image, username) : undefined;
+        const img = image ? resolveGemLink(image, username, domain) : undefined;
         const meta =
             publishingId === item.id ? 'Publishing…'
                 : st === 'published' ? `Published ${relative(item.publishedAt!)}`
@@ -151,7 +129,7 @@ export default function SmolPubJournal() {
         );
     };
 
-    const host = username ? `${username}.smol.pub` : 'Smol Pub';
+    const host = journalHost(username, domain) ?? 'Smol Pub';
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
@@ -160,8 +138,7 @@ export default function SmolPubJournal() {
                 title={host}
                 onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
                 actions={[
-                    ...(username ? [{ icon: 'web', label: 'Open journal', onPress: () => Linking.openURL(journalUrl(username)!) }] : []),
-                    { icon: 'clipboard-arrow-down-outline', label: 'Import smolpub.sh file from clipboard', onPress: importFromClipboard },
+                    { icon: 'view-dashboard-outline', label: 'smol.pub dashboard (files, pages, theme)', onPress: () => router.push('/smolpub/web') },
                     { icon: 'cog-outline', label: 'Smol Pub settings', onPress: () => router.push('/smolpub/settings') },
                 ]}
             />
@@ -203,7 +180,22 @@ export default function SmolPubJournal() {
                 }
             />
 
+            {/* Same FAB stack as a GitHub site: open the journal above the primary New Post button. */}
             <View style={[styles.fab, { bottom: 16 + insets.bottom }]}>
+                <FAB
+                    variant="tertiary"
+                    icon="web"
+                    accessibilityLabel="Open journal (hold for smol.pub)"
+                    onPress={() => {
+                        const url = journalUrl(username, domain);
+                        if (url) Linking.openURL(url);
+                        else router.push('/smolpub/web');
+                    }}
+                    onLongPress={() => {
+                        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                        router.push('/smolpub/web');
+                    }}
+                />
                 <ExpressiveFab icon="plus" label="New Post" onPress={() => createPost()} />
             </View>
 
@@ -232,5 +224,5 @@ const styles = StyleSheet.create({
     container: { flex: 1 },
     banner: { flexDirection: 'row', alignItems: 'center', gap: 12, marginHorizontal: 16, marginBottom: 12, borderRadius: Shape.large, paddingHorizontal: 16, paddingVertical: 12 },
     empty: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 64 },
-    fab: { position: 'absolute', right: 16 },
+    fab: { position: 'absolute', right: 16, alignItems: 'flex-end', gap: 12 },
 });

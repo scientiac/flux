@@ -11,7 +11,8 @@ import Field from '../../components/Field';
 import TopBar from '../../components/TopBar';
 import { Shape, Space } from '../../constants/theme';
 import { useAppContext } from '../../context/AppContext';
-import { getSmolToken, journalUrl, setSmolProfile, setSmolToken, SMOLPUB_HOST, useSmolPub } from '../../lib/smolpub';
+import { cleanDomain, disconnectSmolPub, getSmolToken, journalAddresses, setSmolProfile, setSmolToken, SMOLPUB_HOST, useSmolPub } from '../../lib/smolpub';
+import { useAppNavigation } from '../../hooks/use-app-navigation';
 
 /** Connect / configure Smol Pub: username (for addresses + confirmation) and the CLI token. */
 export default function SmolPubSettings() {
@@ -23,10 +24,23 @@ export default function SmolPubSettings() {
     const smol = useSmolPub();
 
     const [username, setUsername] = useState(smol.profile.username ?? '');
+    const [domain, setDomain] = useState(smol.profile.domain ?? '');
     const [token, setToken] = useState('');
     const [tokenLoaded, setTokenLoaded] = useState(false);
     const [showToken, setShowToken] = useState(false);
     const [removeVisible, setRemoveVisible] = useState(false);
+    const [disconnectVisible, setDisconnectVisible] = useState(false);
+    const { backToSites } = useAppNavigation();
+    const configured = smol.hasToken || !!smol.profile.username || !!smol.profile.domain || smol.posts.length > 0;
+    const postCount = smol.posts.length;
+
+    const disconnect = async (deletePosts: boolean) => {
+        setDisconnectVisible(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        await disconnectSmolPub({ deletePosts });
+        showToast(deletePosts || postCount === 0 ? 'Smol Pub removed from Flux' : 'Smol Pub account removed; posts kept on this device', 'success');
+        backToSites();
+    };
 
     useEffect(() => {
         getSmolToken().then(t => { setToken(t ?? ''); setTokenLoaded(true); });
@@ -34,11 +48,13 @@ export default function SmolPubSettings() {
 
     const cleanUser = username.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\.smol\.pub\/?$/, '');
     const userValid = !cleanUser || /^[a-z0-9_-]+$/.test(cleanUser);
+    const cleanDom = cleanDomain(domain);
+    const domainValid = !cleanDom || /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(cleanDom);
 
     const save = async () => {
-        if (!userValid) return;
+        if (!userValid || !domainValid) return;
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        await setSmolProfile({ username: cleanUser });
+        await setSmolProfile({ username: cleanUser, domain: cleanDom });
         await setSmolToken(token);
         showToast(token.trim() ? 'Smol Pub connected' : 'Smol Pub settings saved', 'success');
         // First-time setup continues into the journal; otherwise go back where we came from.
@@ -52,19 +68,21 @@ export default function SmolPubSettings() {
         if (text) { setToken(text); Haptics.selectionAsync(); }
     };
 
-    const addresses = cleanUser && userValid ? [
-        { icon: 'web', label: 'Web', value: journalUrl(cleanUser)! },
-        { icon: 'rocket-launch-outline', label: 'Gemini', value: `gemini://${cleanUser}.smol.pub` },
-        { icon: 'console-line', label: 'Gopher', value: `gopher://smol.pub/1/${cleanUser}` },
-        { icon: 'rss', label: 'Feed', value: `${journalUrl(cleanUser)}/atom.xml` },
-    ] : [];
+    const meta = { web: ['web', 'Web'], gemini: ['rocket-launch-outline', 'Gemini'], gopher: ['console-line', 'Gopher'], feed: ['rss', 'Feed'] } as const;
+    const addresses = userValid && domainValid
+        ? journalAddresses(cleanUser || undefined, cleanDom || undefined).map(a => ({ icon: meta[a.kind][0], label: meta[a.kind][1], value: a.url }))
+        : [];
 
     return (
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
             <TopBar
                 title={setup ? 'Connect Smol Pub' : 'Smol Pub settings'}
                 onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-                actions={[{ icon: 'content-save-outline', label: 'Save', text: 'Save', tone: 'filled', onPress: save, disabled: !userValid || !tokenLoaded }]}
+                actions={[
+                    // Same place and style as "Remove site" in GitHub site settings.
+                    ...(configured && !setup ? [{ icon: 'delete-outline', label: 'Remove Smol Pub from Flux', tone: 'danger' as const, onPress: () => { Haptics.selectionAsync(); setDisconnectVisible(true); } }] : []),
+                    { icon: 'content-save-outline', label: 'Save', text: 'Save', tone: 'filled', onPress: save, disabled: !userValid || !domainValid || !tokenLoaded },
+                ]}
             />
 
             <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 48 + insets.bottom }]} keyboardShouldPersistTaps="handled">
@@ -93,6 +111,21 @@ export default function SmolPubSettings() {
                             right={<Field.Affix text=".smol.pub" />}
                         />
                         <Hint>{userValid ? 'Used to show your journal’s addresses and to confirm posts went live.' : 'Only letters, numbers, "-" and "_".'}</Hint>
+                    </View>
+                    <View>
+                        <Field
+                            surface="screen"
+                            label="Custom domain (optional)"
+                            value={domain}
+                            onChangeText={setDomain}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            keyboardType="url"
+                            placeholder="your-domain.com"
+                            error={!domainValid}
+                            left={<Field.Icon icon="earth" />}
+                        />
+                        <Hint>{domainValid ? 'If you attached a domain in smol.pub \u2192 Settings \u2192 Domain. Web and Gemini use it; Gopher stays on smol.pub.' : 'Enter just the domain, like example.com.'}</Hint>
                     </View>
                     <View>
                         <Field
@@ -141,6 +174,21 @@ export default function SmolPubSettings() {
                     </Section>
                 ) : null}
 
+                <Section title="Manage on smol.pub">
+                    <Pressable onPress={() => router.push('/smolpub/web')} style={styles.addrRow} accessibilityRole="button">
+                        <View style={[styles.iconBubble, { backgroundColor: theme.colors.primaryContainer }]}>
+                            <MaterialCommunityIcons name="view-dashboard-outline" size={18} color={theme.colors.onPrimaryContainer} />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                            <Text variant="titleSmall" style={{ color: theme.colors.onSurface, fontWeight: '700' }}>Open your smol.pub dashboard</Text>
+                            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, marginTop: 2, lineHeight: 17 }}>
+                                Files & images, pages, theme & CSS, header & footer, domain and export: smol.pub&apos;s own site, inside Flux{smol.hasToken ? ', signed in with your token' : ''}.
+                            </Text>
+                        </View>
+                        <MaterialCommunityIcons name="chevron-right" size={22} color={theme.colors.onSurfaceVariant} />
+                    </Pressable>
+                </Section>
+
                 <View style={[styles.tip, { backgroundColor: theme.colors.tertiaryContainer }]}>
                     <MaterialCommunityIcons name="lightbulb-on-outline" size={22} color={theme.colors.onTertiaryContainer} />
                     <Text variant="bodySmall" style={{ flex: 1, color: theme.colors.onTertiaryContainer, lineHeight: 19 }}>
@@ -148,9 +196,25 @@ export default function SmolPubSettings() {
                         posts are sent exactly like the CLI does, and any post can be copied out as a CLI file (title line, blank line, gemtext).
                     </Text>
                 </View>
+
             </ScrollView>
 
             <Portal>
+                <ConfirmDialog
+                    visible={disconnectVisible}
+                    title="Remove Smol Pub?"
+                    message={postCount
+                        ? `Your journal on smol.pub isn't affected. What about the ${postCount} post${postCount === 1 ? '' : 's'} saved on this device?`
+                        : "Your journal on smol.pub isn't affected."}
+                    confirmLabel="Remove"
+                    destructive
+                    onDismiss={() => setDisconnectVisible(false)}
+                    onConfirm={() => disconnect(false)}
+                    stackedActions={postCount ? [
+                        { label: 'Remove account, keep posts', icon: 'account-remove-outline', tone: 'tonal', onPress: () => disconnect(false) },
+                        { label: 'Remove everything', icon: 'delete-outline', tone: 'danger', onPress: () => disconnect(true) },
+                    ] : undefined}
+                />
                 <ConfirmDialog
                     visible={removeVisible}
                     destructive

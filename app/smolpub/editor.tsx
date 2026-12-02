@@ -1,8 +1,10 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import React, { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, Keyboard, Platform, ScrollView, StyleSheet, Text as RNText, TextInput, View } from 'react-native';
-import { Portal, Text, useTheme } from 'react-native-paper';
+import { Button, Dialog, Portal, Text, useTheme } from 'react-native-paper';
+import * as Clipboard from 'expo-clipboard';
+import Field from '../../components/Field';
 import Animated, { useAnimatedKeyboard, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmDialog, { Em } from '../../components/ConfirmDialog';
@@ -14,7 +16,7 @@ import TabSwitcher from '../../components/TabSwitcher';
 import TopBar from '../../components/TopBar';
 import { useAppContext } from '../../context/AppContext';
 import {
-    getSmolPost, markPublished, publishSmolPost, removeSmolPost, slugify, SmolPost, statusOf, upsertSmolPost, useSmolPub, validate,
+    getSmolPost, isImageLink, journalHost, markPublished, publishSmolPost, removeSmolPost, slugify, SmolPost, statusOf, upsertSmolPost, useSmolPub, validate,
 } from '../../lib/smolpub';
 
 const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
@@ -41,10 +43,10 @@ export default function SmolPubEditorScreen() {
             </View>
         );
     }
-    return <SmolPubEditor key={post.id} post={post} username={smol.profile.username} hasToken={smol.hasToken} />;
+    return <SmolPubEditor key={post.id} post={post} username={smol.profile.username} domain={smol.profile.domain} hasToken={smol.hasToken} />;
 }
 
-function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?: string; hasToken: boolean }) {
+function SmolPubEditor({ post, username, domain, hasToken }: { post: SmolPost; username?: string; domain?: string; hasToken: boolean }) {
     const theme = useTheme();
     const router = useRouter();
     const insets = useSafeAreaInsets();
@@ -163,6 +165,26 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
         const { text, offset } = onOwnLine('=> https:// Link text');
         insertAt(text, offset + 3, offset + 11); // select "https://"
     };
+    // Images: smol.pub shows any linked image inline. Upload in smol.pub's Files, paste the link here.
+    const [imageVisible, setImageVisible] = useState(false);
+    const [imageUrl, setImageUrl] = useState('');
+    const [imageCaption, setImageCaption] = useState('');
+    const openImageDialog = async () => {
+        Haptics.selectionAsync();
+        Keyboard.dismiss();
+        const clip = (await Clipboard.getStringAsync()).trim();
+        setImageUrl(/^https?:\/\/\S+$/i.test(clip) && isImageLink(clip) ? clip : '');
+        setImageCaption('');
+        setImageVisible(true);
+    };
+    const insertImage = () => {
+        const url = imageUrl.trim();
+        if (!/^(https?:)?\/\/\S+$|^\/\S+$/i.test(url)) { showToast('Paste a full image link, like https://site.com/photo.jpg', 'error'); return; }
+        setImageVisible(false);
+        const { text } = onOwnLine(`=> ${url}${imageCaption.trim() ? ' ' + imageCaption.trim() : ''}`);
+        insertAt(text);
+    };
+
     const insertPre = () => {
         Haptics.selectionAsync();
         const { text, offset } = onOwnLine('```\n\n```');
@@ -225,15 +247,21 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
         Haptics.selectionAsync();
         setLeaveVisible(true);
     };
+    // Back is only ours while this screen is in front: with the smol.pub window or settings
+    // pushed on top, their back must go back to here, not open the leave dialog.
+    const onBackRef = useRef(() => true);
     useEffect(() => {
-        const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+        onBackRef.current = () => {
             if (leaveVisible) setLeaveVisible(false);
             else if (confirmVisible) setConfirmVisible(false);
             else requestLeave();
             return true;
-        });
-        return () => sub.remove();
+        };
     });
+    useFocusEffect(useCallback(() => {
+        const sub = BackHandler.addEventListener('hardwareBackPress', () => onBackRef.current());
+        return () => sub.remove();
+    }, []));
 
     const discard = () => {
         setLeaveVisible(false);
@@ -317,7 +345,7 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
                             />
                             <View style={[styles.slugRow, { backgroundColor: theme.colors.elevation.level1, borderColor: slugChangedSincePublish || (problem && slug !== '' && /slug/i.test(problem)) ? theme.colors.error : theme.colors.outlineVariant }]}>
                                 <RNText numberOfLines={1} style={[styles.slugPrefix, { color: theme.colors.onSurfaceVariant }]}>
-                                    {(username ?? 'you') + '.smol.pub/'}
+                                    {(journalHost(username, domain) ?? 'you.smol.pub') + '/'}
                                 </RNText>
                                 <TextInput
                                     value={slug}
@@ -369,6 +397,7 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
                                     { key: 'quote', symbol: require('../../assets/symbols/format_quote.xml'), fallbackIcon: 'format-quote-close', label: 'Quote', onPress: () => togglePrefix('> ') },
                                     { key: 'pre', symbol: require('../../assets/symbols/code_blocks.xml'), fallbackIcon: 'code-braces', label: 'Preformatted block', onPress: insertPre },
                                     { key: 'link', symbol: require('../../assets/symbols/add_link.xml'), fallbackIcon: 'link-plus', label: 'Link', onPress: insertLink },
+                                    { key: 'image', symbol: require('../../assets/symbols/add_photo_alternate.xml'), fallbackIcon: 'image-plus', label: 'Image', onPress: openImageDialog },
                                 ]}
                             />
                         )}
@@ -383,7 +412,7 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
                             <Text variant="headlineMedium" style={{ fontWeight: '800', color: theme.colors.onSurface, marginTop: 4, marginBottom: 12 }}>
                                 {title || 'Untitled'}
                             </Text>
-                            {body.trim() ? <GemtextView source={body} username={username} /> : (
+                            {body.trim() ? <GemtextView source={body} username={username} domain={domain} /> : (
                                 <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant, fontStyle: 'italic' }}>Nothing written yet.</Text>
                             )}
                         </ScrollView>
@@ -392,6 +421,26 @@ function SmolPubEditor({ post, username, hasToken }: { post: SmolPost; username?
             </Animated.View>
 
             <Portal>
+                <Dialog visible={imageVisible} onDismiss={() => setImageVisible(false)} style={{ borderRadius: 28 }}>
+                    <Dialog.Title style={{ fontSize: 20, lineHeight: 26 }}>Insert image</Dialog.Title>
+                    <Dialog.Content style={{ gap: 12 }}>
+                        <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+                            Paste a link to an image on any website, or upload one in smol.pub&apos;s Files and copy its link there.
+                        </Text>
+                        <Field label="Image link" value={imageUrl} onChangeText={setImageUrl} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://any-site.com/photo.jpg" />
+                        {imageUrl.trim() && !isImageLink(imageUrl.trim()) ? (
+                            <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+                                smol.pub only shows links ending in .jpg, .png, .gif, .webp or .svg as images; this one will appear as a normal link.
+                            </Text>
+                        ) : null}
+                        <Field label="Caption (optional)" value={imageCaption} onChangeText={setImageCaption} />
+                    </Dialog.Content>
+                    <Dialog.Actions style={{ flexWrap: 'wrap' }}>
+                        <Button icon="upload" onPress={() => { setImageVisible(false); router.push('/smolpub/web'); }}>Upload on smol.pub</Button>
+                        <Button onPress={() => setImageVisible(false)}>Cancel</Button>
+                        <Button mode="contained" style={{ borderRadius: 20 }} onPress={insertImage}>Insert</Button>
+                    </Dialog.Actions>
+                </Dialog>
                 <ConfirmDialog
                     visible={confirmVisible}
                     title={status === 'unpublished' || slugChangedSincePublish ? 'Publish to smol.pub?' : 'Update on smol.pub?'}
