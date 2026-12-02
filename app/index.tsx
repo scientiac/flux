@@ -112,7 +112,7 @@ export default function Index() {
     const theme = useTheme();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { config, isConfigLoading, cachedRepos } = useAppContext();
+    const { config, isConfigLoading, cachedRepos, showToast } = useAppContext();
     const { token, isLoading: isAuthLoading, error, login, logout } = useGitHubAuth(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET);
     const { openRepo, refreshRepos } = useRepoList();
     const [menuVisible, setMenuVisible] = useState(false);
@@ -147,6 +147,11 @@ export default function Index() {
     useFocusEffect(useCallback(() => {
         if (!booting) ExpoSplashScreen.hideAsync();
     }, [booting]));
+
+    // GitHub sign-in started from the chooser's top bar: report failures as a toast.
+    useEffect(() => {
+        if (error && !token && smolEnabled) showToast(error, 'error');
+    }, [error, token, smolEnabled, showToast]);
 
     // Repo metadata (descriptions, privacy) for the cards; cached, refreshed quietly.
     useEffect(() => {
@@ -250,22 +255,6 @@ export default function Index() {
                     />
                 )))}
 
-                {!token && (
-                    <Animated.View entering={FadeInDown.delay(80 + entries.length * 70).springify().damping(18).stiffness(180)}>
-                        <PressableScale onPress={() => login()} style={[styles.siteCard, styles.connectCard, { borderColor: theme.colors.outlineVariant }]}>
-                            <View style={styles.siteInner}>
-                                <Text variant="titleMedium" style={{ color: theme.colors.onSurface, fontWeight: '800', textAlign: 'center' }}>Have a GitHub site?</Text>
-                                <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center' }}>
-                                    Connect GitHub to write for your static site too.
-                                </Text>
-                                <View style={[styles.continuePill, { backgroundColor: theme.colors.secondaryContainer, marginTop: 10 }]}>
-                                    <Text variant="labelLarge" style={{ color: theme.colors.onSecondaryContainer, fontWeight: '700' }}>Connect GitHub</Text>
-                                </View>
-                                {error ? <Text variant="bodySmall" style={{ color: theme.colors.error, textAlign: 'center' }}>{error}</Text> : null}
-                            </View>
-                        </PressableScale>
-                    </Animated.View>
-                )}
 
                 {token && entries.length === 0 && (
                     <Animated.View entering={FadeInDown.springify().damping(18)} style={styles.emptyState}>
@@ -302,7 +291,6 @@ const styles = StyleSheet.create({
     loginButton: { marginTop: 48, width: '100%', borderRadius: Shape.full },
     loginButtonContent: { height: 56 },
     secondaryButton: { marginTop: 12, width: '100%', borderRadius: Shape.full },
-    connectCard: { borderWidth: 1, borderStyle: 'dashed', backgroundColor: 'transparent' },
     errorBox: { marginTop: 16, padding: 12, borderRadius: Shape.medium },
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16 },
     list: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 12 },
