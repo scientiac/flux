@@ -8,6 +8,16 @@ A react native app to update blog posts for markdown based github hosted SSG.
 
 It connects to your github and has the ability to create and edit markdown files on the said directory of your selected repo. 
 
+It also doubles as a [Smol Pub](https://smol.pub) client: write in gemtext and publish to your journal on the Web, Gemini and Gopher, compatible with the `smolpub.sh` CLI.
+
+<p align="center">
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/scientiac/flux">
+    <img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60" />
+  </a>
+</p>
+
+Or grab the latest APK from [Releases](https://github.com/scientiac/flux/releases/latest).
+
 #### Looks
 
 |        |        |        |

@@ -9,6 +9,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import PressableScale from '../components/expressive/PressableScale';
 import { useRepo } from '../lib/repo-store';
+import { statusOf, useSmolPub } from '../lib/smolpub';
+import * as Haptics from 'expo-haptics';
 import { Shape } from '../constants/theme';
 import { useAppContext } from '../context/AppContext';
 import { useGitHubAuth } from '../hooks/use-github-auth';
@@ -72,6 +74,35 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
     );
 }
 
+/** The Smol Pub journal, shown in the site list like any other site. */
+function SmolPubCard({ index, title, onOpen, onLongPress }: { index: number; title: string; onOpen: () => void; onLongPress: () => void }) {
+    const theme = useTheme();
+    const smol = useSmolPub();
+    const total = smol.posts.length;
+    const pending = smol.posts.filter(p => statusOf(p) !== 'published').length;
+    const tones = [
+        [theme.colors.secondaryContainer, theme.colors.onSecondaryContainer],
+        [theme.colors.tertiaryContainer, theme.colors.onTertiaryContainer],
+    ];
+    const [bg, fg] = tones[index % 2];
+    const stats = [`${total} post${total === 1 ? '' : 's'}`, pending ? `${pending} unpublished` : null].filter(Boolean).join('  ·  ');
+    return (
+        <Animated.View entering={FadeInDown.delay(80 + index * 70).springify().damping(18).stiffness(180)}>
+            <PressableScale onPress={onOpen} onLongPress={onLongPress} style={[styles.siteCard, { backgroundColor: bg }]}>
+                <View style={styles.siteInner}>
+                    <Text variant="titleLarge" numberOfLines={1} style={{ color: fg, fontWeight: '800', textAlign: 'center' }}>{title}</Text>
+                    <Text variant="bodyMedium" numberOfLines={1} style={{ color: fg, opacity: 0.72, textAlign: 'center' }}>
+                        Smol Pub journal · Web, Gemini, Gopher
+                    </Text>
+                    <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
+                        <Text variant="labelMedium" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>{stats}</Text>
+                    </View>
+                </View>
+            </PressableScale>
+        </Animated.View>
+    );
+}
+
 /**
  * Launch screen.
  *  - signed out: connect GitHub
@@ -93,6 +124,23 @@ export default function Index() {
             (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
         return Object.keys(config.repoConfigs || {}).sort((a, b) => label(a).localeCompare(label(b)));
     }, [config.repoConfigs]);
+
+    // The Smol Pub journal joins the list once it's set up (or has posts).
+    const smol = useSmolPub();
+    const smolEnabled = smol.hasToken || !!smol.profile.username || smol.posts.length > 0;
+    const smolTitle = smol.profile.username ? `${smol.profile.username}.smol.pub` : 'Smol Pub';
+    const entries = useMemo(() => {
+        const label = (site: string) =>
+            (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
+        const list: ({ kind: 'repo'; site: string; label: string } | { kind: 'smol'; label: string })[] =
+            sites.map(site => ({ kind: 'repo' as const, site, label: label(site) }));
+        if (smolEnabled) list.push({ kind: 'smol', label: smolTitle.toLowerCase() });
+        return list.sort((a, b) => a.label.localeCompare(b.label));
+    }, [sites, config.repoConfigs, smolEnabled, smolTitle]);
+    const openSmolPub = () => {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        router.push(smolEnabled ? '/smolpub' : { pathname: '/smolpub/settings', params: { setup: '1' } });
+    };
 
     const booting = isConfigLoading || isAuthLoading;
     // The site chooser is always the home screen, however many sites there are.
@@ -145,7 +193,10 @@ export default function Index() {
             <TopBar
                 large
                 title="Flux"
-                actions={[{ icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }]}
+                actions={[
+                    { icon: 'notebook-heart-outline', label: 'Smol Pub journal', onPress: openSmolPub },
+                    { icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') },
+                ]}
                 right={
                     <Menu
                         visible={menuVisible}
@@ -158,24 +209,32 @@ export default function Index() {
             />
 
             <ScrollView contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]}>
-                {sites.length > 0 && (
+                {entries.length > 0 && (
                     <Animated.View entering={FadeIn.duration(300)} style={styles.sectionHead}>
                         <Text variant="labelLarge" style={{ color: theme.colors.primary, fontWeight: '700', letterSpacing: 0.4 }}>YOUR SITES</Text>
                     </Animated.View>
                 )}
-                {sites.map((site, i) => (
+                {entries.map((entry, i) => (entry.kind === 'repo' ? (
                     <SiteCard
-                        key={site}
-                        site={site}
+                        key={entry.site}
+                        site={entry.site}
                         index={i}
-                        hero={site === config.repo}
-                        description={repoMeta(site)?.description}
-                        onOpen={() => openRepo(site)}
-                        onLongPress={() => router.push(`/advanced-files?repo=${site}`)}
+                        hero={entry.site === config.repo}
+                        description={repoMeta(entry.site)?.description}
+                        onOpen={() => openRepo(entry.site)}
+                        onLongPress={() => router.push(`/advanced-files?repo=${entry.site}`)}
                     />
-                ))}
+                ) : (
+                    <SmolPubCard
+                        key="smolpub"
+                        index={i}
+                        title={smolTitle}
+                        onOpen={openSmolPub}
+                        onLongPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); router.push('/smolpub/settings'); }}
+                    />
+                )))}
 
-                {sites.length === 0 && (
+                {entries.length === 0 && (
                     <Animated.View entering={FadeInDown.springify().damping(18)} style={styles.emptyState}>
                         <Text variant="headlineSmall" style={{ fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>No sites yet</Text>
                         <Text variant="bodyLarge" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center', marginBottom: 24 }}>
