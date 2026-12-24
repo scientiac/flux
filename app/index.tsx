@@ -9,8 +9,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import PressableScale from '../components/expressive/PressableScale';
 import { useRepo } from '../lib/repo-store';
-import { journalHost, statusOf, useSmolPub } from '../lib/smolpub';
-import * as Haptics from 'expo-haptics';
 import { Shape } from '../constants/theme';
 import { useAppContext } from '../context/AppContext';
 import { useGitHubAuth } from '../hooks/use-github-auth';
@@ -74,35 +72,6 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
     );
 }
 
-/** The Smol Pub journal, shown in the site list like any other site. */
-function SmolPubCard({ index, title, onOpen, onLongPress }: { index: number; title: string; onOpen: () => void; onLongPress: () => void }) {
-    const theme = useTheme();
-    const smol = useSmolPub();
-    const total = smol.posts.length;
-    const pending = smol.posts.filter(p => statusOf(p) !== 'published').length;
-    const tones = [
-        [theme.colors.secondaryContainer, theme.colors.onSecondaryContainer],
-        [theme.colors.tertiaryContainer, theme.colors.onTertiaryContainer],
-    ];
-    const [bg, fg] = tones[index % 2];
-    const stats = [`${total} post${total === 1 ? '' : 's'}`, pending ? `${pending} unpublished` : null].filter(Boolean).join('  ·  ');
-    return (
-        <Animated.View entering={FadeInDown.delay(80 + index * 70).springify().damping(18).stiffness(180)}>
-            <PressableScale onPress={onOpen} onLongPress={onLongPress} style={[styles.siteCard, { backgroundColor: bg }]}>
-                <View style={styles.siteInner}>
-                    <Text variant="titleLarge" numberOfLines={1} style={{ color: fg, fontWeight: '800', textAlign: 'center' }}>{title}</Text>
-                    <Text variant="bodyMedium" numberOfLines={1} style={{ color: fg, opacity: 0.72, textAlign: 'center' }}>
-                        {smol.profile.description || 'Smol Pub journal · Web, Gemini, Gopher'}
-                    </Text>
-                    <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
-                        <Text variant="labelMedium" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>{stats}</Text>
-                    </View>
-                </View>
-            </PressableScale>
-        </Animated.View>
-    );
-}
-
 /**
  * Launch screen.
  *  - signed out: connect GitHub
@@ -125,24 +94,14 @@ export default function Index() {
         return Object.keys(config.repoConfigs || {}).sort((a, b) => label(a).localeCompare(label(b)));
     }, [config.repoConfigs]);
 
-    // The Smol Pub journal joins the list once it's set up (or has posts).
-    const smol = useSmolPub();
-    const smolEnabled = smol.hasToken || !!smol.profile.username || smol.posts.length > 0;
-    const smolTitle = journalHost(smol.profile.username, smol.profile.domain) ?? 'Smol Pub';
     const entries = useMemo(() => {
         const label = (site: string) =>
             (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
-        const list: ({ kind: 'repo'; site: string; label: string } | { kind: 'smol'; label: string })[] =
-            token ? sites.map(site => ({ kind: 'repo' as const, site, label: label(site) })) : [];
-        if (smolEnabled) list.push({ kind: 'smol', label: smolTitle.toLowerCase() });
+        const list = token ? sites.map(site => ({ kind: 'repo' as const, site, label: label(site) })) : [];
         return list.sort((a, b) => a.label.localeCompare(b.label));
-    }, [sites, config.repoConfigs, smolEnabled, smolTitle, token]);
-    const openSmolPub = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        router.push(smolEnabled ? '/smolpub' : { pathname: '/smolpub/settings', params: { setup: '1' } });
-    };
+    }, [sites, config.repoConfigs, token]);
 
-    const booting = isConfigLoading || isAuthLoading || !smol.loaded;
+    const booting = isConfigLoading || isAuthLoading;
     // The site chooser is always the home screen, however many sites there are.
     useFocusEffect(useCallback(() => {
         if (!booting) ExpoSplashScreen.hideAsync();
@@ -150,8 +109,8 @@ export default function Index() {
 
     // GitHub sign-in started from the chooser's top bar: report failures as a toast.
     useEffect(() => {
-        if (error && !token && smolEnabled) showToast(error, 'error');
-    }, [error, token, smolEnabled, showToast]);
+        if (error && !token) showToast(error, 'error');
+    }, [error, token, showToast]);
 
     // Repo metadata (descriptions, privacy) for the cards; cached, refreshed quietly.
     useEffect(() => {
@@ -162,15 +121,14 @@ export default function Index() {
         return <View style={[styles.container, { backgroundColor: theme.colors.background }]} />;
     }
 
-    // Signed out of GitHub and no Smol Pub journal yet: offer both ways in.
-    if (!token && !smolEnabled) {
+    if (!token) {
         return (
             <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
                 <View style={styles.centerContent}>
                     <Avatar.Icon size={96} icon="feather" style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
                     <Text variant="displaySmall" style={styles.title}>Flux</Text>
                     <Text variant="bodyLarge" style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}>
-                        Write and publish to your GitHub-hosted site or your Smol Pub journal.
+                        Write and publish to your GitHub-hosted site.
                     </Text>
                     <Button
                         mode="contained"
@@ -182,19 +140,6 @@ export default function Index() {
                     >
                         Connect GitHub
                     </Button>
-                    <Button
-                        mode="contained-tonal"
-                        icon="notebook-heart-outline"
-                        onPress={openSmolPub}
-                        style={styles.secondaryButton}
-                        contentStyle={styles.loginButtonContent}
-                        labelStyle={{ fontSize: 16 }}
-                    >
-                        Start with Smol Pub
-                    </Button>
-                    <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center', marginTop: 12 }}>
-                        You can add the other one any time.
-                    </Text>
                     {error && (
                         <View style={[styles.errorBox, { backgroundColor: theme.colors.errorContainer }]}>
                             <Text style={{ color: theme.colors.onErrorContainer, textAlign: 'center' }}>{error}</Text>
@@ -213,7 +158,6 @@ export default function Index() {
                 large
                 title="Flux"
                 actions={[
-                    { icon: 'notebook-heart-outline', label: 'Smol Pub journal', onPress: openSmolPub },
                     token
                         ? { icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }
                         : { icon: 'github', label: 'Connect GitHub', onPress: () => login() },
@@ -235,7 +179,7 @@ export default function Index() {
                         <Text variant="labelLarge" style={{ color: theme.colors.primary, fontWeight: '700', letterSpacing: 0.4 }}>YOUR SITES</Text>
                     </Animated.View>
                 )}
-                {entries.map((entry, i) => (entry.kind === 'repo' ? (
+                {entries.map((entry, i) => (
                     <SiteCard
                         key={entry.site}
                         site={entry.site}
@@ -245,15 +189,7 @@ export default function Index() {
                         onOpen={() => openRepo(entry.site)}
                         onLongPress={() => router.push(`/advanced-files?repo=${entry.site}`)}
                     />
-                ) : (
-                    <SmolPubCard
-                        key="smolpub"
-                        index={i}
-                        title={smolTitle}
-                        onOpen={openSmolPub}
-                        onLongPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium); router.push('/smolpub/settings'); }}
-                    />
-                )))}
+                ))}
 
 
                 {token && entries.length === 0 && (
@@ -290,7 +226,6 @@ const styles = StyleSheet.create({
     subtitle: { textAlign: 'center', marginTop: 12, lineHeight: 24 },
     loginButton: { marginTop: 48, width: '100%', borderRadius: Shape.full },
     loginButtonContent: { height: 56 },
-    secondaryButton: { marginTop: 12, width: '100%', borderRadius: Shape.full },
     errorBox: { marginTop: 16, padding: 12, borderRadius: Shape.medium },
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16 },
     list: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 16, gap: 12 },
