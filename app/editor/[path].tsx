@@ -28,8 +28,17 @@ import { blobUrl, encodePath, getToken, rawHeaders } from '../../lib/github';
 import { listDir, loadContent, moveFile, peekContent, putFile, putText, refresh, removeFile, useRepo } from '../../lib/repo-store';
 import FloatingToolbar from '../../components/expressive/FloatingToolbar';
 import SlidingTabContainer from '../../components/SlidingTabContainer';
-import { peekCachedFile as sftpPeekFile, readFile as sftpReadFile, trustHostKey as sftpTrustHostKey, writeFile as sftpWriteFile } from '../../src/sftp/client';
-import { GemtextPreview } from '../../src/sftp/preview';
+import {
+    peekCachedFileMeta as sftpPeekFileMeta,
+    readFileWithMeta as sftpReadFileWithMeta,
+    statFile as sftpStatFile,
+    trustHostKey as sftpTrustHostKey,
+    writeFile as sftpWriteFile,
+} from '../../src/sftp/client';
+import { applySyntaxSnippet, QuickInsertBar } from '../../src/sftp/components/QuickInsertBar';
+import { MONO_LINE_HEIGHT, MONO_TEXT_STYLE } from '../../src/sftp/fonts';
+import { parentRemotePath } from '../../src/sftp/path';
+import { GemtextPreview, MonospacePreview } from '../../src/sftp/preview';
 import { redactSecrets as sftpRedactSecrets } from '../../src/sftp/redact';
 import { HostKeyMismatchDialog, HostKeyTrustDialog } from '../../src/sftp/screens/HostKeyDialogs';
 import { getSftpAccount, loadSftpAccounts } from '../../src/sftp/store';
@@ -434,7 +443,18 @@ export default function Editor() {
     const fileKind = isLocalDraft ? 'markdown' : classifyFile(decodedPath);
     const isMarkdown = fileKind === 'markdown';
     const isGemtext = fileKind === 'gemtext';
-    const hasPreview = isMarkdown || isGemtext;
+    const formatConflictTime = (ms?: number) => {
+        if (!ms) return 'Unknown time';
+        return new Date(ms).toLocaleString(undefined, {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+        });
+    };
+
+    const hasPreview = isMarkdown || isGemtext || isSftp;
     const showAssetsTab = isMarkdown && !isSftp;
     const activeTabs = useMemo(
         () => (showAssetsTab ? editorTabs : editorTabs.slice(0, 2)),
@@ -452,10 +472,17 @@ export default function Editor() {
     const autosaveKey = isSftp ? `sftp:${sftpAccountId}::${decodedPath}` : `${repoPath}::${decodedPath}`;
     const draft = isLocalDraft ? localDrafts.find(d => d.id === draftId) : undefined;
     const [useMonospace, setUseMonospace] = useState(() => !isMarkdown);
+    const useMonoPipeline = useMonospace && (isSftp || isGemtext);
+    const [monoCharW, setMonoCharW] = useState(8.4);
     const [sftpSaving, setSftpSaving] = useState(false);
     const [sftpTrustProbe, setSftpTrustProbe] = useState<Omit<HostFingerprint, 'pinnedAt'> | null>(null);
     const [sftpMismatch, setSftpMismatch] = useState<HostKeyMismatchError | null>(null);
     const [sftpPendingAction, setSftpPendingAction] = useState<'load' | 'save' | null>(null);
+    const [sftpConflict, setSftpConflict] = useState<{
+        isExistingNewFile: boolean;
+        localModifiedAt?: number;
+        remoteModifiedAt: number;
+    } | null>(null);
 
     // Everything needed for the first frame comes from local caches, synchronously.
     const [initial] = useState(() => {
@@ -463,17 +490,17 @@ export default function Editor() {
             const autosaved = getAutosave(autosaveKey);
             if (isNew) {
                 const heading = isGemtext && titleParam ? `# ${titleParam}\n\n` : '';
-                return { content: autosaved ?? heading, title: undefined, loaded: true, remote: { content: heading } };
+                return { content: autosaved ?? heading, title: undefined, loaded: true, remote: { content: heading, modifiedAt: 0 } };
             }
-            const cached = sftpAccountId ? sftpPeekFile(sftpAccountId, decodedPath) : null;
+            const cached = sftpAccountId ? sftpPeekFileMeta(sftpAccountId, decodedPath) : null;
             return {
-                content: autosaved ?? cached ?? '',
+                content: autosaved ?? cached?.content ?? '',
                 title: undefined,
                 loaded: autosaved !== null || cached !== null,
-                remote: cached !== null ? { content: cached } : undefined,
+                remote: cached !== null ? { content: cached.content, modifiedAt: cached.modifiedAt } : undefined,
             };
         }
-        if (isLocalDraft) return { content: draft?.content ?? '', title: draft?.title, loaded: true, remote: undefined as { content: string; sha?: string } | undefined };
+        if (isLocalDraft) return { content: draft?.content ?? '', title: draft?.title, loaded: true, remote: undefined as { content: string; sha?: string; modifiedAt?: number } | undefined };
         const autosaved = getAutosave(autosaveKey);
         if (isNew) {
             let template = repoConfig?.postTemplate || "---\ntitle: {{title}}\ndate: {{date}}\ndraft: true\n---\n\n";
@@ -495,9 +522,11 @@ export default function Editor() {
     const [content, setContent] = useState(initial.content);
     const [title, setTitle] = useState(initial.title || (titleParam as string) || decodedPath.split('/').pop()?.replace('.md', '') || '');
     const [isLoading, setIsLoading] = useState(!initial.loaded);
+    const showSyntaxBar = (isSftp || isGemtext) && !isLoading;
     const [selection, setSelection] = useState({ start: 0, end: 0 });
+    const [viewportWidth, setViewportWidth] = useState(width);
     // The remote version this editor is based on; edits are "unsaved" relative to it.
-    const remoteRef = useRef<{ content: string; sha?: string }>(initial.remote ?? { content: '' });
+    const remoteRef = useRef<{ content: string; sha?: string; modifiedAt?: number }>(initial.remote ?? { content: '' });
     const initialDraftRef = useRef(draft);
     const contentRef = useRef(content);
     useEffect(() => {
@@ -565,8 +594,9 @@ export default function Editor() {
     }, []);
     const onCaretMeasured = useCallback((textHeight: number) => {
         setCaretProbe(null);
-        const LINE = 28;
-        const caretBottom = 24 + textHeight; // paddingTop + text above (and including) the cursor line
+        const LINE = useMonoPipeline ? MONO_LINE_HEIGHT : 28;
+        const topPad = useMonoPipeline ? 16 : 24;
+        const caretBottom = topPad + textHeight; // paddingTop + text above (and including) the cursor line
         const top = scrollY.current;
         const bottom = top + viewportH.current;
         if (caretBottom + LINE * 2 > bottom) {
@@ -574,6 +604,34 @@ export default function Editor() {
         } else if (caretBottom - LINE < top) {
             scrollRef.current?.scrollTo({ y: Math.max(0, caretBottom - LINE * 3), animated: true });
         }
+    }, [useMonoPipeline]);
+
+    const longestLineLen = useMemo(() => {
+        if (!useMonoPipeline) return 0;
+        let max = 0;
+        const lines = content.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            if (lines[i].length > max) max = lines[i].length;
+        }
+        return max;
+    }, [content, useMonoPipeline]);
+
+    const monoInputWidth = useMemo(() => {
+        const minW = Math.max(240, viewportWidth - 24);
+        if (!useMonoPipeline) return minW;
+        return Math.max(minW, Math.ceil(longestLineLen * monoCharW + 48));
+    }, [useMonoPipeline, viewportWidth, longestLineLen, monoCharW]);
+
+    const handleQuickInsert = useCallback((kind: Parameters<typeof applySyntaxSnippet>[2]) => {
+        const { nextContent, nextSelection } = applySyntaxSnippet(contentRef.current, selectionRef.current, kind);
+        contentRef.current = nextContent;
+        selectionRef.current = nextSelection;
+        setContent(nextContent);
+        setSelection(nextSelection);
+        requestAnimationFrame(() => {
+            inputRef.current?.focus();
+            inputRef.current?.setNativeProps({ selection: nextSelection });
+        });
     }, []);
 
     // Load Token for Image Rendering
@@ -860,7 +918,7 @@ export default function Editor() {
     }, [isLoading]);
 
     // SFTP initial load (and default monospace preference from the server config).
-    const loadSftpBody = useCallback(async () => {
+    const loadSftpBody = useCallback(async (forceRefresh = false) => {
         if (!isSftp || !sftpAccountId) return;
         try {
             await loadSftpAccounts();
@@ -868,14 +926,20 @@ export default function Editor() {
             if (acct && acct.monospaceDefault !== undefined) {
                 setUseMonospace(acct.monospaceDefault);
             }
-            if (isNew) {
+            if (isNew && !forceRefresh) {
                 setIsLoading(false);
                 return;
             }
-            const body = await sftpReadFile(sftpAccountId, decodedPath);
-            remoteRef.current = { content: body };
-            const autosaved = getAutosave(autosaveKey);
-            if (autosaved === null) setContent(body);
+            const res = await sftpReadFileWithMeta(sftpAccountId, decodedPath);
+            remoteRef.current = { content: res.content, modifiedAt: res.modifiedAt };
+            const autosaved = forceRefresh ? null : getAutosave(autosaveKey);
+            if (autosaved === null) {
+                setContent(res.content);
+                if (forceRefresh) {
+                    clearAutosave(autosaveKey);
+                    showToast('Reloaded from server', 'info');
+                }
+            }
         } catch (e) {
             if (e instanceof HostKeyUntrustedError) {
                 setSftpPendingAction('load');
@@ -889,7 +953,7 @@ export default function Editor() {
         } finally {
             setIsLoading(false);
         }
-    }, [isSftp, sftpAccountId, isGemtext, isNew, decodedPath, autosaveKey, showToast]);
+    }, [isSftp, sftpAccountId, isNew, decodedPath, autosaveKey, showToast]);
 
     useEffect(() => {
         if (!isSftp) return;
@@ -974,7 +1038,7 @@ export default function Editor() {
         if (val !== 'edit') Keyboard.dismiss();
         startTransition(() => {
             if (val === 'preview') {
-                if (isGemtext) {
+                if (isGemtext || isSftp) {
                     setPreviewContent(contentRef.current);
                 } else {
                     // Strip frontmatter (YAML or TOML) for preview
@@ -988,16 +1052,36 @@ export default function Editor() {
             }
             setMode(val);
         });
-    }, [tabIndex, isGemtext]);
+    }, [tabIndex, isGemtext, isSftp]);
 
-    const handleSftpSave = useCallback(async () => {
+    const handleSftpSave = useCallback(async (forceOverwrite = false) => {
         if (!isSftp || !sftpAccountId) return;
         Keyboard.dismiss();
         setSftpSaving(true);
         try {
+            // Remote timestamp check before saving to prevent silently overwriting concurrent edits.
+            if (!forceOverwrite) {
+                const remoteStat = await sftpStatFile(sftpAccountId, decodedPath);
+                if (!isNew && remoteStat.exists && remoteRef.current.modifiedAt && remoteStat.modifiedAt > 0 && remoteStat.modifiedAt !== remoteRef.current.modifiedAt) {
+                    setSftpConflict({
+                        isExistingNewFile: false,
+                        localModifiedAt: remoteRef.current.modifiedAt,
+                        remoteModifiedAt: remoteStat.modifiedAt,
+                    });
+                    return;
+                }
+                if (isNew && remoteStat.exists) {
+                    setSftpConflict({
+                        isExistingNewFile: true,
+                        remoteModifiedAt: remoteStat.modifiedAt,
+                    });
+                    return;
+                }
+            }
+
             const body = contentRef.current;
             const res = await sftpWriteFile(sftpAccountId, decodedPath, body);
-            remoteRef.current = { content: body };
+            remoteRef.current = { content: body, modifiedAt: res.modifiedAt || remoteRef.current.modifiedAt };
             clearAutosave(autosaveKey);
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             showToast(res.atomic ? `Saved ${fileName}` : `Saved ${fileName} (non-atomic fallback)`, 'success');
@@ -1183,12 +1267,13 @@ export default function Editor() {
         if (router.canGoBack()) {
             router.back();
         } else if (isSftp && sftpAccountId) {
-            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}`);
+            const parentDir = parentRemotePath(decodedPath);
+            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}&dir=${encodeURIComponent(parentDir)}`);
         } else {
             // Fallback to files if we're at the root (prevents closing app)
             router.replace('/files');
         }
-    }, [router, isSftp, sftpAccountId]);
+    }, [router, isSftp, sftpAccountId, decodedPath]);
 
     // Every way out of the editor (system back/gesture, the app bar arrow) asks first.
     const [leaveVisible, setLeaveVisible] = useState(false);
@@ -1255,7 +1340,8 @@ export default function Editor() {
         if (router.canGoBack()) {
             router.back();
         } else if (isSftp && sftpAccountId) {
-            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}`);
+            const parentDir = parentRemotePath(decodedPath);
+            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}&dir=${encodeURIComponent(parentDir)}`);
         } else {
             router.replace('/files');
         }
@@ -1281,7 +1367,7 @@ export default function Editor() {
                         disabled: isLoading,
                     }] : []),
                     isSftp
-                        ? { icon: 'content-save-outline', label: 'Save to server', text: 'Save', tone: 'filled' as const, onPress: handleSftpSave, disabled: isLoading || sftpSaving, loading: sftpSaving }
+                        ? { icon: 'content-save-outline', label: 'Save to server', text: 'Save', tone: 'filled' as const, onPress: () => handleSftpSave(false), disabled: isLoading || sftpSaving, loading: sftpSaving }
                         : { icon: 'cloud-upload-outline', label: 'Publish', text: 'Publish', tone: 'filled' as const, onPress: () => setIsCommitModalVisible(true), disabled: isLoading },
                 ]}
             />
@@ -1314,37 +1400,104 @@ export default function Editor() {
                                 keyboardShouldPersistTaps="handled"
                                 scrollEventThrottle={16}
                                 onScroll={e => { scrollY.current = e.nativeEvent.contentOffset.y; }}
-                                onLayout={e => { viewportH.current = e.nativeEvent.layout.height; }}
+                                onLayout={e => {
+                                    viewportH.current = e.nativeEvent.layout.height;
+                                    setViewportWidth(e.nativeEvent.layout.width);
+                                }}
                             >
-                            {caretProbe !== null && (
+                            {useMonoPipeline ? (
                                 <RNText
-                                    style={[styles.caretProbe, useMonospace && { fontFamily: 'monospace', fontSize: 15 }, { color: 'transparent' }]}
+                                    style={[MONO_TEXT_STYLE, styles.monoMeasureProbe]}
                                     pointerEvents="none"
-                                    onLayout={e => onCaretMeasured(e.nativeEvent.layout.height)}
+                                    onLayout={e => {
+                                        const measured = e.nativeEvent.layout.width / 10;
+                                        if (measured > 4 && Math.abs(measured - monoCharW) > 0.05) {
+                                            setMonoCharW(measured);
+                                        }
+                                    }}
                                 >
-                                    {/* Zero-width char so a trailing newline still counts as a line. */}
-                                    {caretProbe + '\u200b'}
+                                    MMMMMMMMMM
                                 </RNText>
+                            ) : null}
+                            {useMonoPipeline ? (
+                                // Exact Joon parity: JetBrains Mono inside horizontal ScrollView so ASCII art never wraps.
+                                <ScrollView
+                                    horizontal
+                                    showsHorizontalScrollIndicator={false}
+                                    keyboardShouldPersistTaps="handled"
+                                    contentContainerStyle={{ minWidth: '100%', flexGrow: 1 }}
+                                >
+                                    <View style={{ width: monoInputWidth, flexGrow: 1 }}>
+                                        {caretProbe !== null && (
+                                            <RNText
+                                                style={[styles.caretProbeMono, MONO_TEXT_STYLE, { color: 'transparent' }]}
+                                                pointerEvents="none"
+                                                onLayout={e => onCaretMeasured(e.nativeEvent.layout.height)}
+                                            >
+                                                {caretProbe + '\u200b'}
+                                            </RNText>
+                                        )}
+                                        <NativeTextInput
+                                            ref={inputRef}
+                                            style={[
+                                                styles.monoInput,
+                                                MONO_TEXT_STYLE,
+                                                { color: theme.colors.onSurface, backgroundColor: theme.colors.background },
+                                            ]}
+                                            multiline
+                                            scrollEnabled={false}
+                                            disableFullscreenUI
+                                            autoCorrect={false}
+                                            spellCheck={false}
+                                            autoCapitalize="none"
+                                            value={content}
+                                            onChangeText={setContent}
+                                            onSelectionChange={e => setSelection(e.nativeEvent.selection)}
+                                            placeholder={isGemtext ? '# Hello Gemini\n\nWrite Gemtext here...' : 'Start typing...'}
+                                            placeholderTextColor={theme.colors.onSurfaceVariant}
+                                            selectionColor={theme.colors.primary}
+                                            cursorColor={theme.colors.primary}
+                                            textAlignVertical="top"
+                                        />
+                                    </View>
+                                </ScrollView>
+                            ) : (
+                                <>
+                                    {caretProbe !== null && (
+                                        <RNText
+                                            style={[styles.caretProbe, useMonospace && { fontFamily: 'monospace', fontSize: 15 }, { color: 'transparent' }]}
+                                            pointerEvents="none"
+                                            onLayout={e => onCaretMeasured(e.nativeEvent.layout.height)}
+                                        >
+                                            {/* Zero-width char so a trailing newline still counts as a line. */}
+                                            {caretProbe + '\u200b'}
+                                        </RNText>
+                                    )}
+                                    <NativeTextInput
+                                        ref={inputRef}
+                                        style={[styles.input, useMonospace && styles.codeInput, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
+                                        multiline
+                                        scrollEnabled={false}
+                                        // Plain text/code/monospace: no autocorrect or capitalisation getting in the way.
+                                        autoCorrect={!useMonospace}
+                                        spellCheck={!useMonospace}
+                                        autoCapitalize={useMonospace ? 'none' : 'sentences'}
+                                        value={content}
+                                        onChangeText={setContent}
+                                        onSelectionChange={e => setSelection(e.nativeEvent.selection)}
+                                        placeholder={isGemtext ? '# Hello Gemini\n\nWrite Gemtext here...' : isSftp ? 'Start typing...' : 'Write something beautiful...'}
+                                        placeholderTextColor={theme.colors.onSurfaceVariant}
+                                        selectionColor={theme.colors.primary}
+                                        cursorColor={theme.colors.primary}
+                                        textAlignVertical="top"
+                                    />
+                                </>
                             )}
-                            <NativeTextInput
-                                ref={inputRef}
-                                style={[styles.input, useMonospace && styles.codeInput, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
-                                multiline
-                                scrollEnabled={false}
-                                // Plain text/code/monospace: no autocorrect or capitalisation getting in the way.
-                                autoCorrect={!useMonospace}
-                                spellCheck={!useMonospace}
-                                autoCapitalize={useMonospace ? 'none' : 'sentences'}
-                                value={content}
-                                onChangeText={setContent}
-                                onSelectionChange={e => setSelection(e.nativeEvent.selection)}
-                                placeholder={isGemtext ? '# Hello Gemini\n\nWrite Gemtext here...' : isSftp ? 'Start typing...' : 'Write something beautiful...'}
-                                placeholderTextColor={theme.colors.onSurfaceVariant}
-                                selectionColor={theme.colors.primary}
-                                cursorColor={theme.colors.primary}
-                                textAlignVertical="top"
-                            />
                             </ScrollView>
+                        )}
+                        {/* Quick-insert syntax bar for Gemtext & monospace SFTP files */}
+                        {showSyntaxBar && editorSelectedIndex === 0 && (
+                            <QuickInsertBar onInsert={handleQuickInsert} />
                         )}
                         {/* M3 Expressive floating toolbar (native Compose on Android) */}
                         {showAssetsTab && editorSelectedIndex === 0 && !isLoading && (
@@ -1363,6 +1516,8 @@ export default function Editor() {
                         <ScrollView style={styles.previewContainer} contentContainerStyle={{ paddingBottom: 100 }}>
                             {isGemtext ? (
                                 <GemtextPreview content={previewContent} />
+                            ) : isSftp ? (
+                                <MonospacePreview content={previewContent} />
                             ) : (
                                 <Markdown style={markdownStyle} rules={renderRules}>
                                     {previewContent}
@@ -1427,7 +1582,7 @@ export default function Editor() {
                         { label: 'Keep draft', icon: 'content-save-outline', tone: 'filled', onPress: leaveKeepingDraft },
                         { label: 'Discard changes', icon: 'delete-outline', tone: 'danger', onPress: leaveDiscarding },
                     ] : isSftp ? [
-                        { label: 'Save to server', icon: 'content-save-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); handleSftpSave(); } },
+                        { label: 'Save to server', icon: 'content-save-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); handleSftpSave(false); } },
                         { label: 'Discard changes', icon: 'delete-outline', tone: 'danger' as const, onPress: leaveDiscarding },
                     ] : [
                         { label: 'Publish', icon: 'cloud-upload-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); setIsCommitModalVisible(true); } },
@@ -1455,7 +1610,7 @@ export default function Editor() {
                         setSftpPendingAction(null);
                         if (!p) return;
                         await sftpTrustHostKey(p.host, p.port, p.fingerprint, p.keyType);
-                        if (act === 'save') handleSftpSave();
+                        if (act === 'save') handleSftpSave(false);
                         else loadSftpBody();
                     }}
                 />
@@ -1474,9 +1629,54 @@ export default function Editor() {
                         setSftpPendingAction(null);
                         if (!m) return;
                         await sftpTrustHostKey(m.host, m.port, m.actualFingerprint, m.hostKeyType);
-                        if (act === 'save') handleSftpSave();
+                        if (act === 'save') handleSftpSave(false);
                         else loadSftpBody();
                     }}
+                />
+                <ConfirmDialog
+                    visible={!!sftpConflict}
+                    destructive
+                    title={sftpConflict?.isExistingNewFile ? 'File already exists' : 'File changed on server'}
+                    message={
+                        sftpConflict?.isExistingNewFile ? (
+                            <PaperText variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+                                <Em>{fileName}</Em> already exists on the server (modified {formatConflictTime(sftpConflict.remoteModifiedAt)}). Overwrite it or load the server version?
+                            </PaperText>
+                        ) : (
+                            <PaperText variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
+                                <Em>{fileName}</Em> was modified on the server after you opened it.{'\n\n'}
+                                Opened: {formatConflictTime(sftpConflict?.localModifiedAt)}{'\n'}
+                                Server: {formatConflictTime(sftpConflict?.remoteModifiedAt)}
+                            </PaperText>
+                        )
+                    }
+                    cancelLabel="Cancel"
+                    confirmLabel="Overwrite server"
+                    onConfirm={() => {
+                        setSftpConflict(null);
+                        handleSftpSave(true);
+                    }}
+                    onDismiss={() => setSftpConflict(null)}
+                    stackedActions={[
+                        {
+                            label: 'Overwrite server',
+                            icon: 'content-save-alert-outline',
+                            tone: 'danger',
+                            onPress: () => {
+                                setSftpConflict(null);
+                                handleSftpSave(true);
+                            },
+                        },
+                        {
+                            label: 'Reload from server',
+                            icon: 'refresh',
+                            tone: 'tonal',
+                            onPress: () => {
+                                setSftpConflict(null);
+                                loadSftpBody(true);
+                            },
+                        },
+                    ]}
                 />
             </Portal>
         </View>
@@ -1492,8 +1692,12 @@ const styles = StyleSheet.create({
     // swipe never lands on the text and moves the cursor. Padding would still be part of the input.
     input: { flexGrow: 1, marginHorizontal: 28, paddingHorizontal: 0, paddingTop: 24, paddingBottom: 48, fontSize: 18, lineHeight: 28 },
     codeInput: { fontFamily: 'monospace', fontSize: 15, lineHeight: 28 },
+    // Matches Joon's preview box inset (12dp horizontal) so ASCII lines sit at the exact same x/y alignment.
+    monoInput: { flexGrow: 1, paddingHorizontal: 12, paddingTop: 16, paddingBottom: 48 },
+    monoMeasureProbe: { position: 'absolute', opacity: 0, top: -200, left: 0 },
     // Same width and font metrics as `input`, used to find the cursor's vertical position.
     caretProbe: { position: 'absolute', top: 24, left: 28, right: 28, fontSize: 18, lineHeight: 28, opacity: 0 },
+    caretProbeMono: { position: 'absolute', top: 16, left: 12, right: 12, opacity: 0 },
     previewContainer: { flex: 1, padding: 24 },
     center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
     floatingToolbar: { position: 'absolute', top: 8, right: 16, zIndex: 100 },
