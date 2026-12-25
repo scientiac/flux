@@ -1,11 +1,13 @@
 import React from 'react';
-import { Linking, Platform, ScrollView, StyleSheet, Text as RNText, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text as RNText, View } from 'react-native';
 import { useTheme } from 'react-native-paper';
 import { Shape } from '../../constants/theme';
+import { MONO_TEXT_STYLE } from './fonts';
 
 /**
  * Lightweight Gemtext (.gmi) parser and React Native renderer for Flux's Preview screen.
  * Implements the full Gemini text/gemini line-type specification with zero external deps.
+ * Preformatted blocks use Joon's exact JetBrains Mono pipeline for ASCII/box-drawing parity.
  */
 export type GemtextBlock =
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
@@ -17,7 +19,7 @@ export type GemtextBlock =
   | { type: 'blank' };
 
 export function parseGemtext(source: string): GemtextBlock[] {
-  const lines = source.replace(/\r\n/g, '\n').split('\n');
+  const lines = source.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const blocks: GemtextBlock[] = [];
   let inPre = false;
   let preAlt = '';
@@ -113,11 +115,13 @@ function isSafeOpenableUrl(url: string): boolean {
   return /^(https?|gemini|gopher|spartan|finger|mailto):/i.test(url);
 }
 
-/** Renders Gemtext blocks using Flux's active Material You theme (no JSX so this stays .ts). */
+/**
+ * Renders Gemtext blocks using Flux's active Material You theme and Joon's exact
+ * JetBrains Mono metrics for preformatted ASCII/box-drawing blocks.
+ */
 export function GemtextPreview({ content }: { content: string }) {
   const theme = useTheme();
   const blocks = React.useMemo(() => parseGemtext(content), [content]);
-  const mono = Platform.select({ ios: 'Courier', default: 'monospace' });
   const h = React.createElement;
 
   const children = blocks.map((block, i) => {
@@ -187,16 +191,7 @@ export function GemtextPreview({ content }: { content: string }) {
       case 'pre':
         return h(
           View,
-          {
-            key: i,
-            style: [
-              styles.preBox,
-              {
-                backgroundColor: theme.dark ? 'rgba(255,255,255,0.08)' : theme.colors.surfaceVariant,
-                borderColor: theme.colors.outlineVariant,
-              },
-            ],
-          },
+          { key: i, style: styles.preWrap },
           block.alt
             ? h(
                 RNText,
@@ -205,12 +200,31 @@ export function GemtextPreview({ content }: { content: string }) {
               )
             : null,
           h(
-            ScrollView,
-            { horizontal: true, showsHorizontalScrollIndicator: false },
+            View,
+            {
+              style: [
+                styles.preBox,
+                {
+                  backgroundColor: theme.dark ? theme.colors.elevation.level2 : theme.colors.surfaceVariant,
+                  borderColor: theme.colors.outlineVariant,
+                },
+              ],
+            },
             h(
-              RNText,
-              { style: [styles.preText, { fontFamily: mono, color: theme.colors.onSurfaceVariant }] },
-              block.lines.join('\n')
+              ScrollView,
+              {
+                horizontal: true,
+                showsHorizontalScrollIndicator: false,
+                contentContainerStyle: styles.preScrollContent,
+              },
+              h(
+                RNText,
+                {
+                  selectable: true,
+                  style: [MONO_TEXT_STYLE, { color: theme.colors.onSurface }],
+                },
+                block.lines.join('\n')
+              )
             )
           )
         );
@@ -226,20 +240,68 @@ export function GemtextPreview({ content }: { content: string }) {
   return h(View, { style: styles.root }, ...children);
 }
 
+/**
+ * Full-document monospace preview for non-Gemtext SFTP files (.plan, gophermap,
+ * .project, spartan, ASCII art files) using Joon's exact JetBrains Mono pipeline.
+ */
+export function MonospacePreview({ content }: { content: string }) {
+  const theme = useTheme();
+  const normalized = React.useMemo(() => content.replace(/\r\n/g, '\n').replace(/\r/g, '\n'), [content]);
+  const h = React.createElement;
+
+  return h(
+    View,
+    {
+      style: [
+        styles.preBox,
+        styles.fullMonoBox,
+        {
+          backgroundColor: theme.dark ? theme.colors.elevation.level2 : theme.colors.surfaceVariant,
+          borderColor: theme.colors.outlineVariant,
+        },
+      ],
+    },
+    h(
+      ScrollView,
+      {
+        horizontal: true,
+        showsHorizontalScrollIndicator: true,
+        contentContainerStyle: styles.preScrollContent,
+      },
+      h(
+        RNText,
+        {
+          selectable: true,
+          style: [MONO_TEXT_STYLE, { color: theme.colors.onSurface }],
+        },
+        normalized || ' '
+      )
+    )
+  );
+}
+
 const styles = StyleSheet.create({
   root: { gap: 4 },
   blank: { height: 10 },
-  h1: { fontSize: 30, fontWeight: '900', lineHeight: 38, marginTop: 18, marginBottom: 6, letterSpacing: -0.4 },
-  h2: { fontSize: 23, fontWeight: '800', lineHeight: 30, marginTop: 14, marginBottom: 4, letterSpacing: -0.2 },
-  h3: { fontSize: 18, fontWeight: '700', lineHeight: 24, marginTop: 10, marginBottom: 2 },
-  paragraph: { fontSize: 16, lineHeight: 25 },
+  h1: { fontSize: 28, fontWeight: '700', lineHeight: 36, marginTop: 18, marginBottom: 6, letterSpacing: -0.3 },
+  h2: { fontSize: 22, fontWeight: '700', lineHeight: 28, marginTop: 14, marginBottom: 4, letterSpacing: -0.2 },
+  h3: { fontSize: 18, fontWeight: '600', lineHeight: 24, marginTop: 10, marginBottom: 2 },
+  paragraph: { fontSize: 16, lineHeight: 24 },
   link: { fontSize: 16, lineHeight: 24, fontWeight: '600', textDecorationLine: 'underline', paddingVertical: 2 },
   linkUrl: { fontSize: 12, textDecorationLine: 'none', fontWeight: '400' },
-  quoteBox: { borderLeftWidth: 4, paddingLeft: 14, paddingVertical: 8, marginVertical: 4, borderRadius: Shape.small },
+  quoteBox: { borderLeftWidth: 3, paddingLeft: 14, paddingVertical: 8, marginVertical: 4, borderRadius: Shape.small },
   quoteText: { fontSize: 15, lineHeight: 23, fontStyle: 'italic' },
   list: { gap: 4, marginVertical: 4, paddingLeft: 4 },
   listItem: { fontSize: 16, lineHeight: 24 },
-  preBox: { borderWidth: 1, borderRadius: Shape.medium, padding: 14, marginVertical: 8 },
-  preAlt: { fontSize: 11, fontWeight: '700', marginBottom: 6, opacity: 0.75, textTransform: 'uppercase' },
-  preText: { fontSize: 13, lineHeight: 19 },
+  preWrap: { marginVertical: 8 },
+  preAlt: { fontSize: 12, marginBottom: 4, marginLeft: 4 },
+  // Exact Joon preformatted container styling: 12dp radius, hairline border, 10dp vertical / 12dp horizontal inset.
+  preBox: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: Shape.medium,
+    overflow: 'hidden',
+    paddingVertical: 10,
+  },
+  fullMonoBox: { minWidth: '100%' },
+  preScrollContent: { minWidth: '100%', paddingHorizontal: 12 },
 });

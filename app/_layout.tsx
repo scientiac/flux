@@ -1,16 +1,19 @@
 import { useColorScheme } from '../hooks/use-color-scheme';
 import { useMaterial3Theme } from '@pchmn/expo-material3-theme';
+import { useFonts } from 'expo-font';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as SystemUI from 'expo-system-ui';
 import { useEffect, useMemo } from 'react';
+import { View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { PaperProvider } from 'react-native-paper';
 import 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { buildExpressiveTheme } from '../constants/theme';
 import { AppProvider } from '../context/AppContext';
+import { fontAssets } from '../src/sftp/fonts';
 
 export const unstable_settings = {
   anchor: 'index',
@@ -22,6 +25,7 @@ SplashScreen.preventAutoHideAsync();
 export default function RootLayout() {
   const colorScheme = useColorScheme();
   const { theme } = useMaterial3Theme();
+  const [fontsLoaded, fontError] = useFonts(fontAssets);
 
   const { NavigationTheme, PaperTheme } = useMemo(() => {
     const isDark = colorScheme === 'dark';
@@ -49,6 +53,11 @@ export default function RootLayout() {
   useEffect(() => {
     SystemUI.setBackgroundColorAsync(NavigationTheme.colors.background);
   }, [NavigationTheme.colors.background]);
+
+  // Wait for JetBrains Mono so the first paint in editor/preview uses the exact font metrics.
+  if (!fontsLoaded && !fontError) {
+    return <View style={{ flex: 1, backgroundColor: NavigationTheme.colors.background }} />;
+  }
 
   return (
     <SafeAreaProvider>

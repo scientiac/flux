@@ -3,6 +3,7 @@ export * from './store';
 export * from './hostKeys';
 export * from './path';
 export * from './client';
+export * from './fonts';
 export * from './preview';
 export * from './adapter';
 export * from './redact';
