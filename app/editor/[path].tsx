@@ -28,6 +28,12 @@ import { blobUrl, encodePath, getToken, rawHeaders } from '../../lib/github';
 import { listDir, loadContent, moveFile, peekContent, putFile, putText, refresh, removeFile, useRepo } from '../../lib/repo-store';
 import FloatingToolbar from '../../components/expressive/FloatingToolbar';
 import SlidingTabContainer from '../../components/SlidingTabContainer';
+import { peekCachedFile as sftpPeekFile, readFile as sftpReadFile, trustHostKey as sftpTrustHostKey, writeFile as sftpWriteFile } from '../../src/sftp/client';
+import { GemtextPreview } from '../../src/sftp/preview';
+import { redactSecrets as sftpRedactSecrets } from '../../src/sftp/redact';
+import { HostKeyMismatchDialog, HostKeyTrustDialog } from '../../src/sftp/screens/HostKeyDialogs';
+import { getSftpAccount, loadSftpAccounts } from '../../src/sftp/store';
+import { HostKeyMismatchError, HostKeyUntrustedError, type HostFingerprint } from '../../src/sftp/types';
 
 const { width } = Dimensions.get('window');
 const COLUMN_COUNT = 2;
@@ -417,28 +423,56 @@ const AssetsManager = ({ repoPath, staticDir, assetsDir, onInsert }: { repoPath:
 
 
 export default function Editor() {
-    const { path, new: isNewParam, title: titleParam, repo: repoParam } = useLocalSearchParams();
+    const { path, new: isNewParam, title: titleParam, repo: repoParam, sftp: sftpParam } = useLocalSearchParams();
     const isNew = isNewParam === 'true';
     const decodedPath = decodeURIComponent(path as string);
-    const isLocalDraft = decodedPath.startsWith('draft_');
+    const sftpAccountId = typeof sftpParam === 'string' && sftpParam ? sftpParam : null;
+    const isSftp = !!sftpAccountId;
+    const isLocalDraft = !isSftp && decodedPath.startsWith('draft_');
     const fileName = decodedPath.split('/').pop() || decodedPath;
-    // Drafts are always markdown. Other text files get a plain editor: no preview, assets or drafts.
+    // Drafts are always markdown. Gemtext (.gmi) gets Edit/Preview + monospace toggle.
     const fileKind = isLocalDraft ? 'markdown' : classifyFile(decodedPath);
     const isMarkdown = fileKind === 'markdown';
+    const isGemtext = fileKind === 'gemtext';
+    const hasPreview = isMarkdown || isGemtext;
+    const showAssetsTab = isMarkdown && !isSftp;
+    const activeTabs = useMemo(
+        () => (showAssetsTab ? editorTabs : editorTabs.slice(0, 2)),
+        [showAssetsTab]
+    );
     const draftId = isLocalDraft ? decodedPath.replace('draft_', '') : null;
 
     const { config, localDrafts, saveDraft, deleteDraft, showToast } = useAppContext();
     const theme = useTheme();
     const router = useRouter();
 
-    const repoPath = (repoParam as string) || config.repo;
+    const repoPath = isSftp ? null : ((repoParam as string) || config.repo);
     const repoConfig = repoPath ? config.repoConfigs[repoPath] : null;
 
-    const autosaveKey = `${repoPath}::${decodedPath}`;
+    const autosaveKey = isSftp ? `sftp:${sftpAccountId}::${decodedPath}` : `${repoPath}::${decodedPath}`;
     const draft = isLocalDraft ? localDrafts.find(d => d.id === draftId) : undefined;
+    const [useMonospace, setUseMonospace] = useState(() => !isMarkdown);
+    const [sftpSaving, setSftpSaving] = useState(false);
+    const [sftpTrustProbe, setSftpTrustProbe] = useState<Omit<HostFingerprint, 'pinnedAt'> | null>(null);
+    const [sftpMismatch, setSftpMismatch] = useState<HostKeyMismatchError | null>(null);
+    const [sftpPendingAction, setSftpPendingAction] = useState<'load' | 'save' | null>(null);
 
     // Everything needed for the first frame comes from local caches, synchronously.
     const [initial] = useState(() => {
+        if (isSftp) {
+            const autosaved = getAutosave(autosaveKey);
+            if (isNew) {
+                const heading = isGemtext && titleParam ? `# ${titleParam}\n\n` : '';
+                return { content: autosaved ?? heading, title: undefined, loaded: true, remote: { content: heading } };
+            }
+            const cached = sftpAccountId ? sftpPeekFile(sftpAccountId, decodedPath) : null;
+            return {
+                content: autosaved ?? cached ?? '',
+                title: undefined,
+                loaded: autosaved !== null || cached !== null,
+                remote: cached !== null ? { content: cached } : undefined,
+            };
+        }
         if (isLocalDraft) return { content: draft?.content ?? '', title: draft?.title, loaded: true, remote: undefined as { content: string; sha?: string } | undefined };
         const autosaved = getAutosave(autosaveKey);
         if (isNew) {
@@ -825,9 +859,48 @@ export default function Editor() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isLoading]);
 
+    // SFTP initial load (and default monospace preference from the server config).
+    const loadSftpBody = useCallback(async () => {
+        if (!isSftp || !sftpAccountId) return;
+        try {
+            await loadSftpAccounts();
+            const acct = getSftpAccount(sftpAccountId);
+            if (acct && acct.monospaceDefault !== undefined) {
+                setUseMonospace(acct.monospaceDefault);
+            }
+            if (isNew) {
+                setIsLoading(false);
+                return;
+            }
+            const body = await sftpReadFile(sftpAccountId, decodedPath);
+            remoteRef.current = { content: body };
+            const autosaved = getAutosave(autosaveKey);
+            if (autosaved === null) setContent(body);
+        } catch (e) {
+            if (e instanceof HostKeyUntrustedError) {
+                setSftpPendingAction('load');
+                setSftpTrustProbe(e.probe);
+            } else if (e instanceof HostKeyMismatchError) {
+                setSftpPendingAction('load');
+                setSftpMismatch(e);
+            } else {
+                showToast(`Couldn't load file: ${sftpRedactSecrets(e)}`, 'error');
+            }
+        } finally {
+            setIsLoading(false);
+        }
+    }, [isSftp, sftpAccountId, isGemtext, isNew, decodedPath, autosaveKey, showToast]);
+
+    useEffect(() => {
+        if (!isSftp) return;
+        const timer = setTimeout(() => { loadSftpBody(); }, 0);
+        return () => clearTimeout(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
     // Content not cached yet: fetch it once (then it's cached for good). Also sync the tree.
     useEffect(() => {
-        if (isLocalDraft || isNew || !repoPath) return;
+        if (isSftp || isLocalDraft || isNew || !repoPath) return;
         refresh(repoPath, { contentDir: repoConfig?.contentDir });
         if (initial.loaded) return;
         loadContent(repoPath, decodedPath)
@@ -901,17 +974,48 @@ export default function Editor() {
         if (val !== 'edit') Keyboard.dismiss();
         startTransition(() => {
             if (val === 'preview') {
-                // Strip frontmatter (YAML or TOML) for preview
-                let clean = contentRef.current.replace(/^---\s*[\s\S]*?\n---\s*\n?/, '').replace(/^\+\+\+\s*[\s\S]*?\n\+\+\+\s*\n?/, '');
-                // [_Text_] -> [[HW_S]]Text[[HW_E]] (markers keep nested markdown like links working)
-                clean = clean.replace(/\[_([\s\S]*?)_\]/g, '[[HW_S]]$1[[HW_E]]');
-                clean = clean.replace(/<a class="u-like-of" href="([^"]+)">(.*?)<\/a>/g, '[[LIKE:$1|$2]]');
-                clean = clean.replace(/<a class="u-in-reply-to" href="([^"]+)">(.*?)<\/a>/g, '[[REPLY:$1|$2]]');
-                setPreviewContent(clean);
+                if (isGemtext) {
+                    setPreviewContent(contentRef.current);
+                } else {
+                    // Strip frontmatter (YAML or TOML) for preview
+                    let clean = contentRef.current.replace(/^---\s*[\s\S]*?\n---\s*\n?/, '').replace(/^\+\+\+\s*[\s\S]*?\n\+\+\+\s*\n?/, '');
+                    // [_Text_] -> [[HW_S]]Text[[HW_E]] (markers keep nested markdown like links working)
+                    clean = clean.replace(/\[_([\s\S]*?)_\]/g, '[[HW_S]]$1[[HW_E]]');
+                    clean = clean.replace(/<a class="u-like-of" href="([^"]+)">(.*?)<\/a>/g, '[[LIKE:$1|$2]]');
+                    clean = clean.replace(/<a class="u-in-reply-to" href="([^"]+)">(.*?)<\/a>/g, '[[REPLY:$1|$2]]');
+                    setPreviewContent(clean);
+                }
             }
             setMode(val);
         });
-    }, [tabIndex]);
+    }, [tabIndex, isGemtext]);
+
+    const handleSftpSave = useCallback(async () => {
+        if (!isSftp || !sftpAccountId) return;
+        Keyboard.dismiss();
+        setSftpSaving(true);
+        try {
+            const body = contentRef.current;
+            const res = await sftpWriteFile(sftpAccountId, decodedPath, body);
+            remoteRef.current = { content: body };
+            clearAutosave(autosaveKey);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            showToast(res.atomic ? `Saved ${fileName}` : `Saved ${fileName} (non-atomic fallback)`, 'success');
+            if (isNew) router.setParams({ new: '' });
+        } catch (e) {
+            if (e instanceof HostKeyUntrustedError) {
+                setSftpPendingAction('save');
+                setSftpTrustProbe(e.probe);
+            } else if (e instanceof HostKeyMismatchError) {
+                setSftpPendingAction('save');
+                setSftpMismatch(e);
+            } else {
+                showToast(`Save failed: ${sftpRedactSecrets(e)}`, 'error');
+            }
+        } finally {
+            setSftpSaving(false);
+        }
+    }, [isSftp, sftpAccountId, decodedPath, autosaveKey, fileName, isNew, router, showToast]);
 
     const handlePublish = async (msg: string) => {
         if (!repoPath || (isLocalDraft && !repoConfig)) return;
@@ -1078,11 +1182,13 @@ export default function Editor() {
         Keyboard.dismiss();
         if (router.canGoBack()) {
             router.back();
+        } else if (isSftp && sftpAccountId) {
+            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}`);
         } else {
             // Fallback to files if we're at the root (prevents closing app)
             router.replace('/files');
         }
-    }, [router]);
+    }, [router, isSftp, sftpAccountId]);
 
     // Every way out of the editor (system back/gesture, the app bar arrow) asks first.
     const [leaveVisible, setLeaveVisible] = useState(false);
@@ -1148,6 +1254,8 @@ export default function Editor() {
         // Just go back without saving
         if (router.canGoBack()) {
             router.back();
+        } else if (isSftp && sftpAccountId) {
+            router.replace(`/sftp?id=${encodeURIComponent(sftpAccountId)}`);
         } else {
             router.replace('/files');
         }
@@ -1157,26 +1265,33 @@ export default function Editor() {
         <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
             <TopBar
                 title={isLocalDraft ? (title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') : 'untitled-draft') + '.md' : fileName}
-                subtitle={isLocalDraft ? 'Draft · saved on this device' : snap?.pending.has(decodedPath) ? 'Syncing…' : isNew ? 'New post' : isMarkdown ? 'Post' : 'Text file'}
+                subtitle={isSftp ? (isNew ? 'New remote file' : isGemtext ? 'SFTP · Gemtext' : 'SFTP') : isLocalDraft ? 'Draft · saved on this device' : snap?.pending.has(decodedPath) ? 'Syncing…' : isNew ? 'New post' : isMarkdown ? 'Post' : isGemtext ? 'Gemtext' : 'Text file'}
                 onBack={requestLeave}
                 actions={[
                     ...((isLocalDraft || isNew) ? [{ icon: 'delete-outline', label: 'Discard', tone: 'danger' as const, onPress: handleDiscard }] : []),
-                    ...(isMarkdown ? [{
+                    ...(isGemtext || isSftp ? [{
+                        icon: useMonospace ? 'format-font' : 'code-tags',
+                        label: useMonospace ? 'Switch to proportional font' : 'Switch to monospace font',
+                        onPress: () => { Haptics.selectionAsync(); setUseMonospace(v => !v); },
+                    }] : []),
+                    ...(isMarkdown && !isSftp ? [{
                         icon: isLocalDraft ? 'content-save-outline' : 'file-document-edit-outline',
                         label: isLocalDraft ? 'Save draft' : 'Save as draft',
                         onPress: () => handleSaveLocal(true),
                         disabled: isLoading,
                     }] : []),
-                    { icon: 'cloud-upload-outline', label: 'Publish', text: 'Publish', tone: 'filled' as const, onPress: () => setIsCommitModalVisible(true), disabled: isLoading },
+                    isSftp
+                        ? { icon: 'content-save-outline', label: 'Save to server', text: 'Save', tone: 'filled' as const, onPress: handleSftpSave, disabled: isLoading || sftpSaving, loading: sftpSaving }
+                        : { icon: 'cloud-upload-outline', label: 'Publish', text: 'Publish', tone: 'filled' as const, onPress: () => setIsCommitModalVisible(true), disabled: isLoading },
                 ]}
             />
 
-            {isMarkdown && (
+            {hasPreview && (
                 <View style={styles.tabContainer}>
                     <TabSwitcher
                         value={mode}
                         onChange={switchMode}
-                        buttons={editorTabs}
+                        buttons={activeTabs}
                         style={{ marginHorizontal: 16 }}
                     />
                 </View>
@@ -1203,7 +1318,7 @@ export default function Editor() {
                             >
                             {caretProbe !== null && (
                                 <RNText
-                                    style={[styles.caretProbe, !isMarkdown && { fontFamily: 'monospace', fontSize: 15 }, { color: 'transparent' }]}
+                                    style={[styles.caretProbe, useMonospace && { fontFamily: 'monospace', fontSize: 15 }, { color: 'transparent' }]}
                                     pointerEvents="none"
                                     onLayout={e => onCaretMeasured(e.nativeEvent.layout.height)}
                                 >
@@ -1213,17 +1328,17 @@ export default function Editor() {
                             )}
                             <NativeTextInput
                                 ref={inputRef}
-                                style={[styles.input, !isMarkdown && styles.codeInput, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
+                                style={[styles.input, useMonospace && styles.codeInput, { color: theme.colors.onSurface, backgroundColor: theme.colors.background }]}
                                 multiline
                                 scrollEnabled={false}
-                                // Plain text/code: no autocorrect or capitalisation getting in the way.
-                                autoCorrect={isMarkdown}
-                                spellCheck={isMarkdown}
-                                autoCapitalize={isMarkdown ? 'sentences' : 'none'}
+                                // Plain text/code/monospace: no autocorrect or capitalisation getting in the way.
+                                autoCorrect={!useMonospace}
+                                spellCheck={!useMonospace}
+                                autoCapitalize={useMonospace ? 'none' : 'sentences'}
                                 value={content}
                                 onChangeText={setContent}
                                 onSelectionChange={e => setSelection(e.nativeEvent.selection)}
-                                placeholder="Write something beautiful..."
+                                placeholder={isGemtext ? '# Hello Gemini\n\nWrite Gemtext here...' : isSftp ? 'Start typing...' : 'Write something beautiful...'}
                                 placeholderTextColor={theme.colors.onSurfaceVariant}
                                 selectionColor={theme.colors.primary}
                                 cursorColor={theme.colors.primary}
@@ -1232,7 +1347,7 @@ export default function Editor() {
                             </ScrollView>
                         )}
                         {/* M3 Expressive floating toolbar (native Compose on Android) */}
-                        {isMarkdown && editorSelectedIndex === 0 && !isLoading && (
+                        {showAssetsTab && editorSelectedIndex === 0 && !isLoading && (
                             <FloatingToolbar
                                 style={styles.floatingToolbar}
                                 actions={[
@@ -1246,20 +1361,26 @@ export default function Editor() {
                     {/* Preview Tab */}
                     <View style={{ flex: 1 }}>
                         <ScrollView style={styles.previewContainer} contentContainerStyle={{ paddingBottom: 100 }}>
-                            <Markdown style={markdownStyle} rules={renderRules}>
-                                {previewContent}
-                            </Markdown>
+                            {isGemtext ? (
+                                <GemtextPreview content={previewContent} />
+                            ) : (
+                                <Markdown style={markdownStyle} rules={renderRules}>
+                                    {previewContent}
+                                </Markdown>
+                            )}
                         </ScrollView>
                     </View>
 
                     {/* Assets Tab */}
                     <View style={{ flex: 1 }}>
-                        <AssetsManager
-                            repoPath={repoPath}
-                            staticDir={repoConfig?.staticDir || ''}
-                            assetsDir={repoConfig?.assetsDir || ''}
-                            onInsert={handleInsertAsset}
-                        />
+                        {showAssetsTab ? (
+                            <AssetsManager
+                                repoPath={repoPath}
+                                staticDir={repoConfig?.staticDir || ''}
+                                assetsDir={repoConfig?.assetsDir || ''}
+                                onInsert={handleInsertAsset}
+                            />
+                        ) : null}
                     </View>
                 </SlidingTabContainer>
             </Animated.View>
@@ -1305,6 +1426,9 @@ export default function Editor() {
                     stackedActions={!leaveHasChanges ? undefined : isLocalDraft ? [
                         { label: 'Keep draft', icon: 'content-save-outline', tone: 'filled', onPress: leaveKeepingDraft },
                         { label: 'Discard changes', icon: 'delete-outline', tone: 'danger', onPress: leaveDiscarding },
+                    ] : isSftp ? [
+                        { label: 'Save to server', icon: 'content-save-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); handleSftpSave(); } },
+                        { label: 'Discard changes', icon: 'delete-outline', tone: 'danger' as const, onPress: leaveDiscarding },
                     ] : [
                         { label: 'Publish', icon: 'cloud-upload-outline', tone: 'filled', onPress: () => { setLeaveVisible(false); setIsCommitModalVisible(true); } },
                         ...(isMarkdown ? [{ label: 'Save as draft', icon: 'file-document-edit-outline', tone: 'tonal' as const, onPress: leaveSavingDraft }] : []),
@@ -1319,6 +1443,40 @@ export default function Editor() {
                     initialMsg={isNew ? `add!(content): created ${title}` : `fix!(content): updated ${title}`}
                     isDraft={isLocalDraft}
                     initialFilename={title}
+                />
+
+                <HostKeyTrustDialog
+                    probe={sftpTrustProbe}
+                    onDismiss={() => { setSftpTrustProbe(null); setSftpPendingAction(null); }}
+                    onTrust={async () => {
+                        const p = sftpTrustProbe;
+                        const act = sftpPendingAction;
+                        setSftpTrustProbe(null);
+                        setSftpPendingAction(null);
+                        if (!p) return;
+                        await sftpTrustHostKey(p.host, p.port, p.fingerprint, p.keyType);
+                        if (act === 'save') handleSftpSave();
+                        else loadSftpBody();
+                    }}
+                />
+                <HostKeyMismatchDialog
+                    visible={!!sftpMismatch}
+                    host={sftpMismatch?.host ?? ''}
+                    port={sftpMismatch?.port ?? 22}
+                    expectedFingerprint={sftpMismatch?.expectedFingerprint ?? ''}
+                    actualFingerprint={sftpMismatch?.actualFingerprint ?? ''}
+                    hostKeyType={sftpMismatch?.hostKeyType ?? ''}
+                    onDismiss={() => { setSftpMismatch(null); setSftpPendingAction(null); }}
+                    onReplace={async () => {
+                        const m = sftpMismatch;
+                        const act = sftpPendingAction;
+                        setSftpMismatch(null);
+                        setSftpPendingAction(null);
+                        if (!m) return;
+                        await sftpTrustHostKey(m.host, m.port, m.actualFingerprint, m.hostKeyType);
+                        if (act === 'save') handleSftpSave();
+                        else loadSftpBody();
+                    }}
                 />
             </Portal>
         </View>

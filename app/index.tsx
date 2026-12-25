@@ -1,8 +1,8 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as ExpoSplashScreen from 'expo-splash-screen';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
-import { Avatar, Button, IconButton, Menu, Portal, Text, useTheme } from 'react-native-paper';
+import { Image, ScrollView, StyleSheet, View } from 'react-native';
+import { Button, IconButton, Menu, Portal, Text, useTheme } from 'react-native-paper';
 import TopBar from '../components/TopBar';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,6 +13,8 @@ import { Shape } from '../constants/theme';
 import { useAppContext } from '../context/AppContext';
 import { useGitHubAuth } from '../hooks/use-github-auth';
 import { useRepoList } from '../hooks/use-repo-list';
+import { loadSftpAccounts, useSftpAccounts } from '../src/sftp/store';
+import type { SftpAccount } from '../src/sftp/types';
 
 // GitHub OAuth App credentials. The app's "Authorization callback URL" must
 // equal the redirect URI logged by useGitHubAuth: exp://... while testing in
@@ -72,10 +74,41 @@ function SiteCard({ site, index, hero, description, onOpen, onLongPress }: { sit
     );
 }
 
+/** One SFTP / pubnix server card styled identically to GitHub site cards. */
+function SftpSiteCard({ account, index, hero, onOpen, onLongPress }: { account: SftpAccount; index: number; hero: boolean; onOpen: () => void; onLongPress: () => void }) {
+    const theme = useTheme();
+    const tones = [
+        [theme.colors.secondaryContainer, theme.colors.onSecondaryContainer],
+        [theme.colors.tertiaryContainer, theme.colors.onTertiaryContainer],
+    ];
+    const [bg, fg] = hero ? [theme.colors.primaryContainer, theme.colors.onPrimaryContainer] : tones[index % 2];
+    const subtitle = account.capsuleUrl?.replace(/^(?:gemini|gopher|spartan|https?):\/\//i, '').replace(/\/+$/, '') || `${account.username}@${account.host}`;
+
+    return (
+        <Animated.View entering={FadeInDown.delay(80 + index * 70).springify().damping(18).stiffness(180)}>
+            <PressableScale onPress={onOpen} onLongPress={onLongPress} style={[styles.siteCard, { backgroundColor: bg }, hero && styles.heroCard]}>
+                <View style={[styles.siteInner, hero && { paddingVertical: 32 }]}>
+                    <Text variant={hero ? 'headlineSmall' : 'titleLarge'} numberOfLines={1} style={{ color: fg, fontWeight: '800', textAlign: 'center' }}>
+                        {account.label || account.host}
+                    </Text>
+                    <Text variant="bodyMedium" numberOfLines={1} style={{ color: fg, opacity: 0.72, textAlign: 'center' }}>
+                        {subtitle}
+                    </Text>
+                    <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
+                        <Text variant="labelMedium" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>
+                            SFTP  ·  {account.baseDir}
+                        </Text>
+                    </View>
+                </View>
+            </PressableScale>
+        </Animated.View>
+    );
+}
+
 /**
  * Launch screen.
- *  - signed out: connect GitHub
- *  - signed in:  always the site chooser (last used first); a small + adds another
+ *  - signed out & no SFTP servers: connect GitHub or add an SFTP / pubnix server
+ *  - signed in or has SFTP servers: site chooser showing GitHub repos + SFTP servers
  */
 export default function Index() {
     const theme = useTheme();
@@ -84,8 +117,14 @@ export default function Index() {
     const { config, isConfigLoading, cachedRepos, showToast } = useAppContext();
     const { token, isLoading: isAuthLoading, error, login, logout } = useGitHubAuth(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET);
     const { openRepo, refreshRepos } = useRepoList();
+    const sftpAccounts = useSftpAccounts();
+    const [sftpLoaded, setSftpLoaded] = useState(false);
     const [menuVisible, setMenuVisible] = useState(false);
     const [logoutDialogVisible, setLogoutDialogVisible] = useState(false);
+
+    useEffect(() => {
+        loadSftpAccounts().finally(() => setSftpLoaded(true));
+    }, []);
 
     const sites = useMemo(() => {
         // Stable alphabetical order by the name shown on the card; recency only changes the highlight.
@@ -95,13 +134,16 @@ export default function Index() {
     }, [config.repoConfigs]);
 
     const entries = useMemo(() => {
-        const label = (site: string) =>
+        const repoLabel = (site: string) =>
             (config.repoConfigs[site]?.siteUrl?.trim().replace(/^https?:\/\//i, '') || site.split('/')[1] || site).toLowerCase();
-        const list = token ? sites.map(site => ({ kind: 'repo' as const, site, label: label(site) })) : [];
+        const list: ({ kind: 'repo'; site: string; label: string } | { kind: 'sftp'; account: SftpAccount; label: string })[] = [
+            ...(token ? sites.map(site => ({ kind: 'repo' as const, site, label: repoLabel(site) })) : []),
+            ...sftpAccounts.map(account => ({ kind: 'sftp' as const, account, label: (account.label || account.host).toLowerCase() })),
+        ];
         return list.sort((a, b) => a.label.localeCompare(b.label));
-    }, [sites, config.repoConfigs, token]);
+    }, [sites, config.repoConfigs, token, sftpAccounts]);
 
-    const booting = isConfigLoading || isAuthLoading;
+    const booting = isConfigLoading || isAuthLoading || !sftpLoaded;
     // The site chooser is always the home screen, however many sites there are.
     useFocusEffect(useCallback(() => {
         if (!booting) ExpoSplashScreen.hideAsync();
@@ -121,14 +163,21 @@ export default function Index() {
         return <View style={[styles.container, { backgroundColor: theme.colors.background }]} />;
     }
 
-    if (!token) {
+    if (!token && sftpAccounts.length === 0) {
         return (
             <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
                 <View style={styles.centerContent}>
-                    <Avatar.Icon size={96} icon="feather" style={{ backgroundColor: theme.colors.primaryContainer }} color={theme.colors.onPrimaryContainer} />
+                    <View style={[styles.logoBadge, { backgroundColor: theme.colors.primaryContainer }]}>
+                        <Image
+                            source={require('../assets/images/android-icon-monochrome.png')}
+                            style={[styles.logoImage, { tintColor: theme.colors.onPrimaryContainer }]}
+                            resizeMode="contain"
+                            accessibilityLabel="Flux logo"
+                        />
+                    </View>
                     <Text variant="displaySmall" style={styles.title}>Flux</Text>
                     <Text variant="bodyLarge" style={[styles.subtitle, { color: theme.colors.onSurfaceVariant }]}>
-                        Write and publish to your GitHub-hosted site.
+                        Write and publish to your GitHub site or pubnix server.
                     </Text>
                     <Button
                         mode="contained"
@@ -139,6 +188,16 @@ export default function Index() {
                         labelStyle={{ fontSize: 16 }}
                     >
                         Connect GitHub
+                    </Button>
+                    <Button
+                        mode="contained-tonal"
+                        icon="server-plus"
+                        onPress={() => router.push('/sftp-setup')}
+                        style={styles.sftpButton}
+                        contentStyle={styles.loginButtonContent}
+                        labelStyle={{ fontSize: 15 }}
+                    >
+                        Add SFTP / Pubnix Server
                     </Button>
                     {error && (
                         <View style={[styles.errorBox, { backgroundColor: theme.colors.errorContainer }]}>
@@ -158,9 +217,12 @@ export default function Index() {
                 large
                 title="Flux"
                 actions={[
-                    token
-                        ? { icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }
-                        : { icon: 'github', label: 'Connect GitHub', onPress: () => login() },
+                    ...(token
+                        ? [{ icon: 'plus', label: 'Add a site', onPress: () => router.push('/add-repo') }]
+                        : [
+                            { icon: 'github', label: 'Connect GitHub', onPress: () => login() },
+                            { icon: 'server-plus', label: 'Add SFTP server', onPress: () => router.push('/sftp-setup') },
+                        ]),
                 ]}
                 right={!token ? undefined :
                     <Menu
@@ -168,6 +230,7 @@ export default function Index() {
                         onDismiss={() => setMenuVisible(false)}
                         anchor={<IconButton icon="dots-vertical" mode="contained-tonal" size={22} accessibilityLabel="More" onPress={() => setMenuVisible(true)} />}
                     >
+                        <Menu.Item leadingIcon="server-plus" title="Add SFTP server" onPress={() => { setMenuVisible(false); router.push('/sftp-setup'); }} />
                         <Menu.Item leadingIcon="logout" title="Log out" onPress={() => { setMenuVisible(false); setLogoutDialogVisible(true); }} />
                     </Menu>
                 }
@@ -180,15 +243,26 @@ export default function Index() {
                     </Animated.View>
                 )}
                 {entries.map((entry, i) => (
-                    <SiteCard
-                        key={entry.site}
-                        site={entry.site}
-                        index={i}
-                        hero={entry.site === config.repo}
-                        description={repoMeta(entry.site)?.description}
-                        onOpen={() => openRepo(entry.site)}
-                        onLongPress={() => router.push(`/advanced-files?repo=${entry.site}`)}
-                    />
+                    entry.kind === 'repo' ? (
+                        <SiteCard
+                            key={entry.site}
+                            site={entry.site}
+                            index={i}
+                            hero={entry.site === config.repo}
+                            description={repoMeta(entry.site)?.description}
+                            onOpen={() => openRepo(entry.site)}
+                            onLongPress={() => router.push(`/advanced-files?repo=${entry.site}`)}
+                        />
+                    ) : (
+                        <SftpSiteCard
+                            key={entry.account.id}
+                            account={entry.account}
+                            index={i}
+                            hero={false}
+                            onOpen={() => router.push(`/sftp?id=${encodeURIComponent(entry.account.id)}`)}
+                            onLongPress={() => router.push(`/sftp-setup?id=${encodeURIComponent(entry.account.id)}`)}
+                        />
+                    )
                 ))}
 
 
@@ -196,10 +270,10 @@ export default function Index() {
                     <Animated.View entering={FadeInDown.springify().damping(18)} style={styles.emptyState}>
                         <Text variant="headlineSmall" style={{ fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>No sites yet</Text>
                         <Text variant="bodyLarge" style={{ color: theme.colors.onSurfaceVariant, textAlign: 'center', marginBottom: 24 }}>
-                            Pick the repository that holds your site&apos;s content.
+                            Pick a GitHub repository or add an SFTP / pubnix server.
                         </Text>
                         <Button mode="contained" icon="plus" onPress={() => router.push('/add-repo')} contentStyle={{ height: 52 }} style={{ borderRadius: Shape.full }}>
-                            Choose a repository
+                            Add a site
                         </Button>
                     </Animated.View>
                 )}
@@ -223,8 +297,11 @@ const styles = StyleSheet.create({
     container: { flex: 1 },
     centerContent: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
     title: { marginTop: 24, fontWeight: '700', textAlign: 'center' },
+    logoBadge: { width: 96, height: 96, borderRadius: 48, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+    logoImage: { width: 112, height: 112 },
     subtitle: { textAlign: 'center', marginTop: 12, lineHeight: 24 },
     loginButton: { marginTop: 48, width: '100%', borderRadius: Shape.full },
+    sftpButton: { marginTop: 12, width: '100%', borderRadius: Shape.full },
     loginButtonContent: { height: 56 },
     errorBox: { marginTop: 16, padding: 12, borderRadius: Shape.medium },
     header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 16 },

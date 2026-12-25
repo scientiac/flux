@@ -69,6 +69,20 @@ export default function AddRepo() {
                 keyboardShouldPersistTaps="handled"
                 contentContainerStyle={{ paddingBottom: 32 }}
                 refreshControl={<RefreshControl refreshing={isFetching && repos.length > 0} onRefresh={refreshRepos} colors={[theme.colors.primary]} progressBackgroundColor={theme.colors.surface} />}
+                ListHeaderComponent={
+                    <Surface elevation={0} style={[styles.card, { backgroundColor: theme.colors.secondaryContainer, marginBottom: 12 }]}>
+                        <TouchableRipple borderless style={styles.ripple} onPress={() => router.push('/sftp-setup')}>
+                            <List.Item
+                                title="Add SFTP / Pubnix Server"
+                                titleStyle={{ fontWeight: '700', color: theme.colors.onSecondaryContainer }}
+                                description="Edit Gemini, Gopher, Spartan, .plan, and text files over SSH"
+                                descriptionStyle={{ color: theme.colors.onSecondaryContainer, opacity: 0.78 }}
+                                left={props => <List.Icon {...props} icon="server-plus" color={theme.colors.onSecondaryContainer} />}
+                                right={props => <List.Icon {...props} icon="chevron-right" color={theme.colors.onSecondaryContainer} />}
+                            />
+                        </TouchableRipple>
+                    </Surface>
+                }
                 ListEmptyComponent={
                     isFetching ? (
                         <RepoRowSkeleton />

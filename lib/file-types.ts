@@ -1,7 +1,7 @@
 /** What kind of file a path is, decided by extension (with a content check for unknown ones). */
-export type FileKind = 'markdown' | 'text' | 'image' | 'video' | 'audio' | 'archive' | 'font' | 'document' | 'binary';
+export type FileKind = 'markdown' | 'gemtext' | 'text' | 'image' | 'video' | 'audio' | 'archive' | 'font' | 'document' | 'binary';
 
-const groups: Record<Exclude<FileKind, 'markdown' | 'text'>, string[]> = {
+const groups: Record<Exclude<FileKind, 'markdown' | 'gemtext' | 'text'>, string[]> = {
     image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'heic', 'heif', 'bmp', 'ico', 'tif', 'tiff', 'psd'],
     video: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'wmv', 'flv', '3gp'],
     audio: ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac', 'opus', 'wma'],
@@ -19,12 +19,13 @@ export function classifyFile(path: string): FileKind {
     const dot = name.lastIndexOf('.');
     const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
     if (ext === 'md' || ext === 'markdown' || ext === 'mdx') return 'markdown';
+    if (ext === 'gmi' || ext === 'gemini') return 'gemtext';
     // Everything else (svg, json, toml, yml, html, css, js, dotfiles, extensionless...) is
     // treated as text; the editor double-checks the content once it's loaded.
     return byExt.get(ext) ?? 'text';
 }
 
-export const isEditable = (kind: FileKind) => kind === 'markdown' || kind === 'text';
+export const isEditable = (kind: FileKind) => kind === 'markdown' || kind === 'gemtext' || kind === 'text';
 
 /** NUL bytes never appear in text files; a cheap, reliable binary sniff. */
 export const looksBinary = (content: string) => content.slice(0, 8000).includes('\u0000');

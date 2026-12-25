@@ -1,0 +1,7 @@
+{
+  "name": "flux-sftp-client",
+  "version": "1.0.0",
+  "description": "Isolated local Expo native module providing fast, secure SFTP/SSH access on Android.",
+  "main": "./src/index.ts",
+  "private": true
+}
