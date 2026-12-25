@@ -1,6 +1,7 @@
 package expo.modules.fluxsftp
 
 import android.util.Base64
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.HostKey
 import com.jcraft.jsch.HostKeyRepository
@@ -45,6 +46,9 @@ private const val SOCKET_TIMEOUT_MS = 20_000
 private const val IDLE_TIMEOUT_MS = 90_000L
 private const val IDLE_SWEEP_MS = 30_000L
 private const val DEFAULT_MAX_READ_BYTES = 2 * 1024 * 1024
+private const val DEFAULT_EXEC_TIMEOUT_MS = 30_000
+private const val MAX_EXEC_TIMEOUT_MS = 120_000
+private const val MAX_EXEC_OUTPUT_BYTES = 256 * 1024
 private const val HOST_KEY_ALGORITHMS =
   "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"
 
@@ -209,33 +213,141 @@ class FluxSftpModule : Module() {
       }
     }
 
-    AsyncFunction("readFile") { accountId: String, remotePath: String, maxBytes: Int, promise: Promise ->
+    AsyncFunction("statFile") { accountId: String, remotePath: String, promise: Promise ->
       launchSafely(promise, emptyList()) {
         withSession(accountId) { pooled ->
           val target = resolveAndGuard(pooled, remotePath)
-          val limit = if (maxBytes > 0) maxBytes else DEFAULT_MAX_READ_BYTES
-          val attrs = pooled.channel.stat(target)
-          if (attrs.isDir) {
-            throw SftpCodedException("IS_DIRECTORY", "Cannot open a directory as a file.")
-          }
-          if (attrs.size > limit) {
-            throw SftpCodedException("FILE_TOO_LARGE", "File exceeds the editor size limit (${limit / 1024} KB).")
-          }
-          val out = ByteArrayOutputStream(attrs.size.toInt().coerceIn(0, 65_536))
-          pooled.channel.get(target).use { input ->
-            val buf = ByteArray(16_384)
-            var total = 0
-            while (true) {
-              val read = input.read(buf)
-              if (read <= 0) break
-              total += read
-              if (total > limit) {
-                throw SftpCodedException("FILE_TOO_LARGE", "File exceeds the editor size limit.")
-              }
-              out.write(buf, 0, read)
+          try {
+            val attrs = pooled.channel.stat(target)
+            mapOf(
+              "exists" to true,
+              "path" to target,
+              "isDir" to attrs.isDir,
+              "size" to attrs.size,
+              "modifiedAt" to (attrs.mTime.toLong() * 1000L),
+            )
+          } catch (e: SftpException) {
+            if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) {
+              mapOf(
+                "exists" to false,
+                "path" to target,
+                "isDir" to false,
+                "size" to 0L,
+                "modifiedAt" to 0L,
+              )
+            } else {
+              throw e
             }
           }
-          out.toString(StandardCharsets.UTF_8.name())
+        }
+      }
+    }
+
+    AsyncFunction("readFile") { accountId: String, remotePath: String, maxBytes: Int, promise: Promise ->
+      launchSafely(promise, emptyList()) {
+        withSession(accountId) { pooled ->
+          readFileInternal(pooled, remotePath, maxBytes)["content"] as String
+        }
+      }
+    }
+
+    AsyncFunction("readFileWithMeta") { accountId: String, remotePath: String, maxBytes: Int, promise: Promise ->
+      launchSafely(promise, emptyList()) {
+        withSession(accountId) { pooled ->
+          readFileInternal(pooled, remotePath, maxBytes)
+        }
+      }
+    }
+
+    AsyncFunction("execCommand") { accountId: String, cwd: String, command: String, timeoutMs: Int, promise: Promise ->
+      launchSafely(promise, emptyList()) {
+        withSession(accountId) { pooled ->
+          val targetDir = resolveAndGuard(pooled, cwd)
+          val trimmedCmd = command.trim()
+          if (trimmedCmd.isEmpty()) {
+            throw SftpCodedException("INVALID_COMMAND", "Command cannot be empty.")
+          }
+          val effectiveTimeout = timeoutMs.takeIf { it > 0 }?.coerceAtMost(MAX_EXEC_TIMEOUT_MS) ?: DEFAULT_EXEC_TIMEOUT_MS
+          val quotedDir = "'" + targetDir.replace("'", "'\"'\"'") + "'"
+          val wrappedCmd = "cd $quotedDir && { $trimmedCmd; }"
+          val startedAt = System.currentTimeMillis()
+          val exec = (pooled.session.openChannel("exec") as? ChannelExec)
+            ?: throw SftpCodedException("EXEC_ERROR", "Server did not open an SSH exec channel.")
+          try {
+            exec.setCommand(wrappedCmd)
+            exec.setInputStream(null)
+            val stdout = ByteArrayOutputStream()
+            val stderr = ByteArrayOutputStream()
+            val inStream = exec.getInputStream()
+            val errStream = exec.getErrStream()
+            exec.connect(CONNECT_TIMEOUT_MS)
+
+            val buf = ByteArray(4096)
+            var timedOut = false
+            var stdoutTruncated = false
+            var stderrTruncated = false
+
+            while (true) {
+              while (inStream.available() > 0) {
+                val read = inStream.read(buf, 0, buf.size)
+                if (read <= 0) break
+                val remaining = MAX_EXEC_OUTPUT_BYTES - stdout.size()
+                if (remaining > 0) {
+                  stdout.write(buf, 0, minOf(read, remaining))
+                }
+                if (read > remaining) stdoutTruncated = true
+              }
+              while (errStream.available() > 0) {
+                val read = errStream.read(buf, 0, buf.size)
+                if (read <= 0) break
+                val remaining = MAX_EXEC_OUTPUT_BYTES - stderr.size()
+                if (remaining > 0) {
+                  stderr.write(buf, 0, minOf(read, remaining))
+                }
+                if (read > remaining) stderrTruncated = true
+              }
+              if (exec.isClosed) {
+                // Drain any remaining buffered bytes after close.
+                while (inStream.available() > 0) {
+                  val read = inStream.read(buf, 0, buf.size)
+                  if (read <= 0) break
+                  val remaining = MAX_EXEC_OUTPUT_BYTES - stdout.size()
+                  if (remaining > 0) stdout.write(buf, 0, minOf(read, remaining))
+                  if (read > remaining) stdoutTruncated = true
+                }
+                while (errStream.available() > 0) {
+                  val read = errStream.read(buf, 0, buf.size)
+                  if (read <= 0) break
+                  val remaining = MAX_EXEC_OUTPUT_BYTES - stderr.size()
+                  if (remaining > 0) stderr.write(buf, 0, minOf(read, remaining))
+                  if (read > remaining) stderrTruncated = true
+                }
+                break
+              }
+              if (System.currentTimeMillis() - startedAt > effectiveTimeout) {
+                timedOut = true
+                break
+              }
+              Thread.sleep(25)
+            }
+
+            var outStr = stdout.toString(StandardCharsets.UTF_8.name())
+            var errStr = stderr.toString(StandardCharsets.UTF_8.name())
+            if (stdoutTruncated) outStr += "\n… [output truncated at 256 KB]"
+            if (stderrTruncated) errStr += "\n… [stderr truncated at 256 KB]"
+
+            mapOf(
+              "command" to trimmedCmd,
+              "cwd" to targetDir,
+              "exitCode" to (if (timedOut) -1 else exec.exitStatus),
+              "stdout" to outStr,
+              "stderr" to errStr,
+              "timedOut" to timedOut,
+              "durationMs" to (System.currentTimeMillis() - startedAt),
+            )
+          } finally {
+            runCatching { exec.disconnect() }
+          }
         }
       }
     }
@@ -283,10 +395,12 @@ class FluxSftpModule : Module() {
             }
           }
 
+          val savedAttrs = runCatching { pooled.channel.stat(target) }.getOrNull()
           mapOf(
             "path" to target,
             "atomic" to atomic,
             "bytesWritten" to bytes.size,
+            "modifiedAt" to ((savedAttrs?.mTime?.toLong() ?: 0L) * 1000L),
           )
         }
       }
@@ -388,6 +502,38 @@ class FluxSftpModule : Module() {
     }
   }
 
+  private fun readFileInternal(pooled: PooledSession, remotePath: String, maxBytes: Int): Map<String, Any> {
+    val target = resolveAndGuard(pooled, remotePath)
+    val limit = if (maxBytes > 0) maxBytes else DEFAULT_MAX_READ_BYTES
+    val attrs = pooled.channel.stat(target)
+    if (attrs.isDir) {
+      throw SftpCodedException("IS_DIRECTORY", "Cannot open a directory as a file.")
+    }
+    if (attrs.size > limit) {
+      throw SftpCodedException("FILE_TOO_LARGE", "File exceeds the editor size limit (${limit / 1024} KB).")
+    }
+    val out = ByteArrayOutputStream(attrs.size.toInt().coerceIn(0, 65_536))
+    pooled.channel.get(target).use { input ->
+      val buf = ByteArray(16_384)
+      var total = 0
+      while (true) {
+        val read = input.read(buf)
+        if (read <= 0) break
+        total += read
+        if (total > limit) {
+          throw SftpCodedException("FILE_TOO_LARGE", "File exceeds the editor size limit.")
+        }
+        out.write(buf, 0, read)
+      }
+    }
+    return mapOf(
+      "path" to target,
+      "content" to out.toString(StandardCharsets.UTF_8.name()),
+      "size" to attrs.size,
+      "modifiedAt" to (attrs.mTime.toLong() * 1000L),
+    )
+  }
+
   private suspend fun <T> withSession(accountId: String, block: (PooledSession) -> T): T {
     val pooled = pool[accountId]
       ?: throw SftpCodedException("NOT_CONNECTED", "Not connected to SFTP server.")
@@ -398,10 +544,36 @@ class FluxSftpModule : Module() {
         throw SftpCodedException("NOT_CONNECTED", "SFTP connection closed. Reconnecting...")
       }
       pooled.lastUsedAt = System.currentTimeMillis()
-      val result = block(pooled)
-      pooled.lastUsedAt = System.currentTimeMillis()
-      result
+      try {
+        val result = block(pooled)
+        pooled.lastUsedAt = System.currentTimeMillis()
+        result
+      } catch (e: Throwable) {
+        // Evict stale session immediately on transport/socket drops so retry opens a clean session.
+        if (isTransportDrop(e) || !pooled.isHealthy()) {
+          poolLock.withLock { pool.remove(accountId, pooled) }
+          pooled.closeQuietly()
+          if (isTransportDrop(e)) {
+            throw SftpCodedException("NOT_CONNECTED", "Connection dropped. Reconnecting...", e)
+          }
+        }
+        throw e
+      }
     }
+  }
+
+  private fun isTransportDrop(e: Throwable): Boolean {
+    if (e is java.io.IOException) return true
+    val msg = e.message.orEmpty().lowercase()
+    return e is JSchException && (
+      "session is down" in msg ||
+        "channel is not opened" in msg ||
+        "pipe closed" in msg ||
+        "broken pipe" in msg ||
+        "connection reset" in msg ||
+        "socket closed" in msg ||
+        "eof" in msg
+      )
   }
 
   private fun probeHostKeyInternal(host: String, port: Int): Map<String, Any> {

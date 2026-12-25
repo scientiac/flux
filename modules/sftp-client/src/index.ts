@@ -50,6 +50,32 @@ export interface NativeWriteResult {
   path: string;
   atomic: boolean;
   bytesWritten: number;
+  modifiedAt?: number;
+}
+
+export interface NativeFileStat {
+  exists: boolean;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface NativeReadResult {
+  path: string;
+  content: string;
+  size: number;
+  modifiedAt: number;
+}
+
+export interface NativeExecResult {
+  command: string;
+  cwd: string;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  durationMs: number;
 }
 
 export interface FluxSftpNativeModule {
@@ -59,8 +85,11 @@ export interface FluxSftpNativeModule {
   disconnect(accountId: string): Promise<void>;
   disconnectAll(): Promise<void>;
   listDir(accountId: string, remotePath: string): Promise<NativeSftpEntry[]>;
+  statFile(accountId: string, remotePath: string): Promise<NativeFileStat>;
   readFile(accountId: string, remotePath: string, maxBytes: number): Promise<string>;
+  readFileWithMeta(accountId: string, remotePath: string, maxBytes: number): Promise<NativeReadResult>;
   writeFileAtomic(accountId: string, remotePath: string, content: string): Promise<NativeWriteResult>;
+  execCommand(accountId: string, cwd: string, command: string, timeoutMs: number): Promise<NativeExecResult>;
   makeDir(accountId: string, remotePath: string): Promise<void>;
   renamePath(accountId: string, oldPath: string, newPath: string): Promise<void>;
   deleteFile(accountId: string, remotePath: string): Promise<void>;

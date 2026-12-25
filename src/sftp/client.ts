@@ -2,8 +2,11 @@ import { AppState } from 'react-native';
 import {
   FluxSftpNative,
   isSftpNativeAvailable,
+  type NativeExecResult,
+  type NativeFileStat,
   type NativeGeneratedKeyPair,
   type NativeHostKeyProbe,
+  type NativeReadResult,
   type NativeWriteResult,
 } from '../../modules/sftp-client/src';
 import type { SourceEntry, SourceProvider } from './adapter';
@@ -23,10 +26,21 @@ import {
 const MAX_EDITABLE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 60;
 
-type CachedBody = { content: string; fetchedAt: number };
+type CachedBody = { content: string; fetchedAt: number; modifiedAt: number };
 
 const fileCache = new Map<string, CachedBody>();
+const activeDirByAccount = new Map<string, string>();
 const cacheKey = (accountId: string, path: string) => `${accountId}::${normalizeAbsolute(path)}`;
+
+/** Remember the user's current active SFTP directory so context survives editor navigation and reconnects. */
+export function setLastActiveDir(accountId: string, remotePath: string) {
+  if (!accountId || !remotePath) return;
+  activeDirByAccount.set(accountId, normalizeAbsolute(remotePath));
+}
+
+export function getLastActiveDir(accountId: string): string | undefined {
+  return activeDirByAccount.get(accountId);
+}
 
 // Disconnect cleanly when the app goes to background so sockets don't dangle on mobile networks.
 let lifecycleBound = false;
@@ -53,10 +67,16 @@ export function peekCachedFile(accountId: string, remotePath: string): string | 
   return fileCache.get(cacheKey(accountId, remotePath))?.content ?? null;
 }
 
-function rememberFile(accountId: string, remotePath: string, content: string) {
+export function peekCachedFileMeta(accountId: string, remotePath: string): { content: string; modifiedAt: number } | null {
+  const cached = fileCache.get(cacheKey(accountId, remotePath));
+  return cached ? { content: cached.content, modifiedAt: cached.modifiedAt } : null;
+}
+
+function rememberFile(accountId: string, remotePath: string, content: string, modifiedAt = 0) {
   const key = cacheKey(accountId, remotePath);
+  const existing = fileCache.get(key);
   fileCache.delete(key);
-  fileCache.set(key, { content, fetchedAt: Date.now() });
+  fileCache.set(key, { content, fetchedAt: Date.now(), modifiedAt: modifiedAt || existing?.modifiedAt || 0 });
   if (fileCache.size > MAX_CACHE_ENTRIES) {
     const oldest = fileCache.keys().next().value;
     if (oldest) fileCache.delete(oldest);
@@ -180,9 +200,44 @@ export async function trustHostKey(
   await pinHostKey(host, port, fingerprint, keyType);
 }
 
+function isTransientConnectionError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code ?? '';
+  if (
+    code === 'HOST_KEY_MISMATCH' ||
+    code === 'HOST_KEY_UNTRUSTED' ||
+    code === 'AUTH_FAILED' ||
+    code === 'INVALID_KEY' ||
+    code === 'PERMISSION_DENIED' ||
+    code === 'NOT_FOUND' ||
+    code === 'FILE_TOO_LARGE' ||
+    code === 'IS_DIRECTORY' ||
+    code === 'PATH_OUTSIDE_BASE' ||
+    code === 'INVALID_PATH' ||
+    code === 'INVALID_CONFIG' ||
+    code === 'INVALID_COMMAND'
+  ) {
+    return false;
+  }
+  if (code === 'NOT_CONNECTED' || code === 'TIMEOUT') return true;
+  const msg = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase();
+  return (
+    msg.includes('session is down') ||
+    msg.includes('channel is not opened') ||
+    msg.includes('connection reset') ||
+    msg.includes('connection closed') ||
+    msg.includes('connection abort') ||
+    msg.includes('broken pipe') ||
+    msg.includes('pipe closed') ||
+    msg.includes('socket closed') ||
+    msg.includes('timed out') ||
+    msg.includes('eof') ||
+    msg.includes('network is unreachable')
+  );
+}
+
 /**
- * Re-checks connection once if the pooled native session was dropped by an idle
- * timeout or mobile network switch.
+ * Re-establishes the session silently once if a mobile network drop, idle timeout,
+ * or broken pipe killed the pooled native SSH socket.
  */
 async function withAccountSession<T>(
   accountId: string,
@@ -194,10 +249,14 @@ async function withAccountSession<T>(
   try {
     return await op(account, resolvedBaseDir);
   } catch (e) {
-    const code = (e as { code?: string })?.code;
-    if (code === 'NOT_CONNECTED') {
+    if (isTransientConnectionError(e)) {
+      await disconnect(accountId);
       const retryConn = await ensureConnected(account);
-      return await op(account, retryConn.resolvedBaseDir);
+      try {
+        return await op(account, retryConn.resolvedBaseDir);
+      } catch (retryError) {
+        throw parseNativeError(retryError, account.host, account.port, []);
+      }
     }
     throw parseNativeError(e, account.host, account.port, []);
   }
@@ -219,7 +278,10 @@ export async function disconnectAll(): Promise<void> {
   await FluxSftpNative.disconnectAll().catch(() => {});
 }
 
-export async function listDir(accountId: string, remotePath?: string): Promise<{ path: string; entries: SftpEntry[] }> {
+export async function listDir(
+  accountId: string,
+  remotePath?: string
+): Promise<{ path: string; baseDir: string; entries: SftpEntry[] }> {
   const native = requireNative();
   return withAccountSession(accountId, async (_account, resolvedBaseDir) => {
     const target = remotePath ? normalizeAbsolute(remotePath) : resolvedBaseDir;
@@ -228,19 +290,34 @@ export async function listDir(accountId: string, remotePath?: string): Promise<{
     const sorted = [...entries].sort((a, b) =>
       a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1
     );
-    return { path: target, entries: sorted };
+    setLastActiveDir(accountId, target);
+    return { path: target, baseDir: resolvedBaseDir, entries: sorted };
   });
 }
 
-export async function readFile(accountId: string, remotePath: string): Promise<string> {
+export async function statFile(accountId: string, remotePath: string): Promise<NativeFileStat> {
   const native = requireNative();
   return withAccountSession(accountId, async (_account, resolvedBaseDir) => {
     const target = normalizeAbsolute(remotePath);
     assertInside(target, resolvedBaseDir);
-    const content = await native.readFile(accountId, target, MAX_EDITABLE_BYTES);
-    rememberFile(accountId, target, content);
-    return content;
+    return native.statFile(accountId, target);
   });
+}
+
+export async function readFileWithMeta(accountId: string, remotePath: string): Promise<NativeReadResult> {
+  const native = requireNative();
+  return withAccountSession(accountId, async (_account, resolvedBaseDir) => {
+    const target = normalizeAbsolute(remotePath);
+    assertInside(target, resolvedBaseDir);
+    const res = await native.readFileWithMeta(accountId, target, MAX_EDITABLE_BYTES);
+    rememberFile(accountId, target, res.content, res.modifiedAt);
+    return res;
+  });
+}
+
+export async function readFile(accountId: string, remotePath: string): Promise<string> {
+  const res = await readFileWithMeta(accountId, remotePath);
+  return res.content;
 }
 
 export async function writeFile(
@@ -253,8 +330,27 @@ export async function writeFile(
     const target = normalizeAbsolute(remotePath);
     assertInside(target, resolvedBaseDir);
     const result = await native.writeFileAtomic(accountId, target, content);
-    rememberFile(accountId, target, content);
+    rememberFile(accountId, target, content, result.modifiedAt ?? 0);
     return result;
+  });
+}
+
+export async function execCommand(
+  accountId: string,
+  cwd: string,
+  command: string,
+  timeoutMs = 30_000
+): Promise<NativeExecResult> {
+  const native = requireNative();
+  return withAccountSession(accountId, async (_account, resolvedBaseDir) => {
+    const targetCwd = cwd ? normalizeAbsolute(cwd) : resolvedBaseDir;
+    assertInside(targetCwd, resolvedBaseDir);
+    const result = await native.execCommand(accountId, targetCwd, command, timeoutMs);
+    return {
+      ...result,
+      stdout: redactSecrets(result.stdout),
+      stderr: redactSecrets(result.stderr),
+    };
   });
 }
 
