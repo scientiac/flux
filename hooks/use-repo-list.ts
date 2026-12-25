@@ -28,7 +28,7 @@ export function useRepoList() {
     const openRepo = useCallback((repoPath: string) => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
         const repoConfig = config.repoConfigs?.[repoPath];
-        updateConfig({ repo: repoPath });
+        updateConfig({ repo: repoPath, lastOpened: { kind: 'repo', id: repoPath } });
 
         if (repoConfig) {
             refresh(repoPath, { contentDir: repoConfig.contentDir });

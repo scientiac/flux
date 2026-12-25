@@ -120,7 +120,7 @@ export default function SftpBrowserScreen() {
   const { id, dir } = useLocalSearchParams<{ id?: string; dir?: string }>();
   const accountId = id ? String(id) : '';
   const initialDirParam = typeof dir === 'string' && dir ? dir : '';
-  const { showToast } = useAppContext();
+  const { showToast, updateConfig } = useAppContext();
   const { backToSites } = useAppNavigation();
 
   const [account, setAccount] = useState<SftpAccount | null>(null);
@@ -210,8 +210,9 @@ export default function SftpBrowserScreen() {
       }
       setAccount(acct);
       touchSftpAccount(acct.id, { lastOpenedAt: Date.now() }).catch(() => {});
+      updateConfig({ lastOpened: { kind: 'sftp', id: acct.id } });
     })();
-  }, [accountId, showToast, backToSites]);
+  }, [accountId, showToast, backToSites, updateConfig]);
 
   // Preserve directory context when returning from the editor or cold-launching with ?dir=.
   useFocusEffect(

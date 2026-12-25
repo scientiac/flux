@@ -20,6 +20,8 @@ interface RepoConfig {
 interface AppConfig {
     repo: string | null;
     repoConfigs: { [repoPath: string]: RepoConfig };
+    /** Tracks the last opened site across GitHub repos and SFTP servers for the hero card. */
+    lastOpened?: { kind: 'repo' | 'sftp'; id: string };
 }
 
 export interface Draft {

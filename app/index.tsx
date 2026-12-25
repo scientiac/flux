@@ -96,9 +96,14 @@ function SftpSiteCard({ account, index, hero, onOpen, onLongPress }: { account: 
                     </Text>
                     <View style={[styles.statsPill, { backgroundColor: theme.colors.elevation.level1 }]}>
                         <Text variant="labelMedium" style={{ color: theme.colors.onSurface, fontWeight: '600' }}>
-                            SFTP  ·  {account.baseDir}
+                            SFTP
                         </Text>
                     </View>
+                    {hero && (
+                        <View style={[styles.continuePill, { backgroundColor: theme.colors.primary }]}>
+                            <Text variant="labelLarge" style={{ color: theme.colors.onPrimary, fontWeight: '700' }}>Continue Writing</Text>
+                        </View>
+                    )}
                 </View>
             </PressableScale>
         </Animated.View>
@@ -114,7 +119,7 @@ export default function Index() {
     const theme = useTheme();
     const router = useRouter();
     const insets = useSafeAreaInsets();
-    const { config, isConfigLoading, cachedRepos, showToast } = useAppContext();
+    const { config, isConfigLoading, cachedRepos, showToast, updateConfig } = useAppContext();
     const { token, isLoading: isAuthLoading, error, login, logout } = useGitHubAuth(GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET);
     const { openRepo, refreshRepos } = useRepoList();
     const sftpAccounts = useSftpAccounts();
@@ -142,6 +147,22 @@ export default function Index() {
         ];
         return list.sort((a, b) => a.label.localeCompare(b.label));
     }, [sites, config.repoConfigs, token, sftpAccounts]);
+
+    const heroTarget = useMemo(() => {
+        if (config.lastOpened?.kind === 'sftp' && sftpAccounts.some(a => a.id === config.lastOpened?.id)) {
+            return config.lastOpened;
+        }
+        if (config.lastOpened?.kind === 'repo' && token && config.repoConfigs[config.lastOpened.id]) {
+            return config.lastOpened;
+        }
+        const mostRecentSftp = [...sftpAccounts]
+            .filter(a => !!a.lastOpenedAt)
+            .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))[0];
+        if (!token || !config.repo) {
+            return mostRecentSftp ? { kind: 'sftp' as const, id: mostRecentSftp.id } : null;
+        }
+        return { kind: 'repo' as const, id: config.repo };
+    }, [config.lastOpened, config.repo, config.repoConfigs, sftpAccounts, token]);
 
     const booting = isConfigLoading || isAuthLoading || !sftpLoaded;
     // The site chooser is always the home screen, however many sites there are.
@@ -248,7 +269,7 @@ export default function Index() {
                             key={entry.site}
                             site={entry.site}
                             index={i}
-                            hero={entry.site === config.repo}
+                            hero={heroTarget?.kind === 'repo' && heroTarget.id === entry.site}
                             description={repoMeta(entry.site)?.description}
                             onOpen={() => openRepo(entry.site)}
                             onLongPress={() => router.push(`/advanced-files?repo=${entry.site}`)}
@@ -258,8 +279,11 @@ export default function Index() {
                             key={entry.account.id}
                             account={entry.account}
                             index={i}
-                            hero={false}
-                            onOpen={() => router.push(`/sftp?id=${encodeURIComponent(entry.account.id)}`)}
+                            hero={heroTarget?.kind === 'sftp' && heroTarget.id === entry.account.id}
+                            onOpen={() => {
+                                updateConfig({ lastOpened: { kind: 'sftp', id: entry.account.id } });
+                                router.push(`/sftp?id=${encodeURIComponent(entry.account.id)}`);
+                            }}
                             onLongPress={() => router.push(`/sftp-setup?id=${encodeURIComponent(entry.account.id)}`)}
                         />
                     )
