@@ -6,7 +6,12 @@
 -keep class org.bouncycastle.** { *; }
 -dontwarn org.bouncycastle.**
 
-# Optional desktop JVM APIs referenced by JSch (Kerberos/GSSAPI) that do not exist on Android.
+# Optional desktop JVM APIs referenced by JSch (Kerberos/GSSAPI, Windows Pageant,
+# Unix domain sockets, optional loggers) that are not bundled on Android.
 -dontwarn org.ietf.jgss.**
 -dontwarn javax.crypto.**
 -dontwarn com.jcraft.jsch.jgss.*
+-dontwarn com.sun.jna.**
+-dontwarn org.apache.logging.log4j.**
+-dontwarn org.slf4j.**
+-dontwarn org.newsclub.net.unix.**
