@@ -2,7 +2,7 @@ import { FlashList } from '@shopify/flash-list';
 import * as Haptics from 'expo-haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, type GestureResponderEvent, Linking, RefreshControl, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, type GestureResponderEvent, Linking, RefreshControl, StyleSheet, View } from 'react-native';
 import { Avatar, Button, Dialog, FAB, Portal, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmDialog, { Em } from '../../../components/ConfirmDialog';
@@ -16,15 +16,21 @@ import TopBar from '../../../components/TopBar';
 import { useAppContext } from '../../../context/AppContext';
 import { useAppNavigation } from '../../../hooks/use-app-navigation';
 import { classifyFile, isEditable, notEditableMessage } from '../../../lib/file-types';
+import type { NativeExecResult } from '../../../modules/sftp-client/src';
 import {
   deleteEntry,
+  execCommand,
+  getLastActiveDir,
   listDir,
   makeDir,
   peekCachedFile,
   renamePath,
+  setLastActiveDir,
   trustHostKey,
 } from '../client';
-import { displayRelativePath, joinRemotePath, parentRemotePath } from '../path';
+import { QuickCommandDialog, TerminalOutputDrawer } from '../components/QuickCommandSheet';
+import { SftpPathBar } from '../components/SftpPathBar';
+import { displayRelativePath, joinRemotePath, normalizeAbsolute, parentRemotePath } from '../path';
 import { gemtextSnippet } from '../preview';
 import { redactSecrets } from '../redact';
 import { getSftpAccount, loadSftpAccounts, touchSftpAccount } from '../store';
@@ -103,8 +109,9 @@ export default function SftpBrowserScreen() {
   const theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, dir } = useLocalSearchParams<{ id?: string; dir?: string }>();
   const accountId = id ? String(id) : '';
+  const initialDirParam = typeof dir === 'string' && dir ? dir : '';
   const { showToast } = useAppContext();
   const { backToSites } = useAppNavigation();
 
@@ -122,8 +129,32 @@ export default function SftpBrowserScreen() {
 
   const [newFileVisible, setNewFileVisible] = useState(false);
   const [newDirVisible, setNewDirVisible] = useState(false);
+  const [jumpPathVisible, setJumpPathVisible] = useState(false);
   const [renameTarget, setRenameTarget] = useState<SftpEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SftpEntry | null>(null);
+
+  const [cmdVisible, setCmdVisible] = useState(false);
+  const [cmdRunning, setCmdRunning] = useState(false);
+  const [cmdResult, setCmdResult] = useState<NativeExecResult | null>(null);
+  // Output drawer MUST stay collapsed by default and expand only when tapped.
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
+
+  // Refs prevent stale closures inside useFocusEffect and AppState listeners so
+  // directory context is ALWAYS preserved across editor navigation and reconnects.
+  const basePathRef = useRef('');
+  const currentPathRef = useRef('');
+  const entriesCountRef = useRef(0);
+  const lastDirSeededRef = useRef(false);
+
+  useEffect(() => {
+    basePathRef.current = basePath;
+  }, [basePath]);
+  useEffect(() => {
+    currentPathRef.current = currentPath;
+  }, [currentPath]);
+  useEffect(() => {
+    entriesCountRef.current = entries.length;
+  }, [entries.length]);
 
   const menuRef = useRef<ItemMenuHandle<SftpEntry>>(null);
   const menuEntries = useCallback((): MenuEntry[] => [
@@ -139,7 +170,10 @@ export default function SftpBrowserScreen() {
       setErrorText(null);
       try {
         const res = await listDir(accountId, targetPath);
-        if (!targetPath) setBasePath(res.path);
+        basePathRef.current = res.baseDir;
+        currentPathRef.current = res.path;
+        setLastActiveDir(accountId, res.path);
+        setBasePath(res.baseDir);
         setCurrentPath(res.path);
         setEntries(res.entries);
       } catch (e) {
@@ -172,12 +206,29 @@ export default function SftpBrowserScreen() {
     })();
   }, [accountId, showToast, backToSites]);
 
+  // Preserve directory context when returning from the editor or cold-launching with ?dir=.
   useFocusEffect(
     useCallback(() => {
-      if (accountId) loadDirectory(currentPath || undefined, entries.length > 0);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [accountId])
+      if (!accountId) return;
+      if (!lastDirSeededRef.current) {
+        lastDirSeededRef.current = true;
+        const seeded = initialDirParam || getLastActiveDir(accountId) || currentPathRef.current;
+        if (seeded) currentPathRef.current = seeded;
+      }
+      const target = currentPathRef.current || undefined;
+      loadDirectory(target, entriesCountRef.current > 0);
+    }, [accountId, initialDirParam, loadDirectory])
   );
+
+  // Silent auto-reconnect back into the exact active directory when returning from background.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && accountId && currentPathRef.current) {
+        loadDirectory(currentPathRef.current, true);
+      }
+    });
+    return () => sub.remove();
+  }, [accountId, loadDirectory]);
 
   const canGoUp = !!basePath && !!currentPath && currentPath !== basePath;
 
@@ -192,12 +243,16 @@ export default function SftpBrowserScreen() {
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (drawerExpanded) {
+        setDrawerExpanded(false);
+        return true;
+      }
       if (navigateUp()) return true;
       backToSites();
       return true;
     });
     return () => sub.remove();
-  }, [navigateUp, backToSites]);
+  }, [drawerExpanded, navigateUp, backToSites]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -219,6 +274,7 @@ export default function SftpBrowserScreen() {
         showToast(notEditableMessage(kind, item.name), 'info');
         return;
       }
+      if (currentPathRef.current) setLastActiveDir(accountId, currentPathRef.current);
       router.push(`/editor/${encodeURIComponent(item.path)}?sftp=${encodeURIComponent(accountId)}`);
     },
     [accountId, router, showToast]
@@ -235,6 +291,7 @@ export default function SftpBrowserScreen() {
     }
     try {
       const fullPath = joinRemotePath(base, fileName);
+      setLastActiveDir(accountId, base);
       router.push(
         `/editor/${encodeURIComponent(fullPath)}?sftp=${encodeURIComponent(accountId)}&new=true&title=${encodeURIComponent(fileName)}`
       );
@@ -256,6 +313,76 @@ export default function SftpBrowserScreen() {
     }
   };
 
+  const handleJumpToPath = (rawPath: string) => {
+    setJumpPathVisible(false);
+    const trimmed = rawPath.trim();
+    if (!trimmed) return;
+    const base = basePathRef.current || basePath;
+    if (!base) return;
+    let target: string;
+    if (trimmed === '~') {
+      target = base;
+    } else if (trimmed.startsWith('~/')) {
+      target = normalizeAbsolute(joinRemotePath(base, trimmed.slice(2)));
+    } else if (trimmed.startsWith('/')) {
+      target = normalizeAbsolute(trimmed);
+    } else {
+      target = normalizeAbsolute(joinRemotePath(currentPathRef.current || base, trimmed));
+    }
+    loadDirectory(target);
+  };
+
+  const handleRunCommand = async (command: string) => {
+    const targetDir = currentPathRef.current || basePathRef.current || '';
+    if (!targetDir) {
+      showToast('Wait for directory to connect before running a command.', 'info');
+      return;
+    }
+    setCmdRunning(true);
+    try {
+      const res = await execCommand(accountId, targetDir, command);
+      setCmdResult(res);
+      // Always remain collapsed after running; expand only when tapped.
+      setDrawerExpanded(false);
+      setCmdVisible(false);
+      if (!res.timedOut && res.exitCode === 0) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showToast(`Command succeeded: ${command}`, 'success');
+      } else {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        const reason = res.timedOut ? 'timed out' : `exit ${res.exitCode}`;
+        showToast(`Command failed (${reason}): ${command}`, 'error');
+      }
+      // Refresh active folder silently in case the command modified files here.
+      loadDirectory(targetDir, true);
+    } catch (e) {
+      const msg = redactSecrets(e);
+      if (e instanceof HostKeyUntrustedError) {
+        setCmdVisible(false);
+        setTrustProbe(e.probe);
+      } else if (e instanceof HostKeyMismatchError) {
+        setCmdVisible(false);
+        setMismatch(e);
+      } else {
+        setCmdResult({
+          command,
+          cwd: targetDir,
+          exitCode: -1,
+          stdout: '',
+          stderr: msg,
+          timedOut: false,
+          durationMs: 0,
+        });
+        setDrawerExpanded(false);
+        setCmdVisible(false);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        showToast(`Command failed: ${msg}`, 'error');
+      }
+    } finally {
+      setCmdRunning(false);
+    }
+  };
+
   const handleRename = async (newName: string) => {
     const target = renameTarget;
     setRenameTarget(null);
@@ -264,7 +391,7 @@ export default function SftpBrowserScreen() {
       await renamePath(accountId, target.path, newName);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast(`Renamed to ${newName}`, 'success');
-      loadDirectory(currentPath, true);
+      loadDirectory(currentPathRef.current || currentPath, true);
     } catch (e) {
       showToast(redactSecrets(e), 'error');
     }
@@ -278,7 +405,7 @@ export default function SftpBrowserScreen() {
       await deleteEntry(accountId, target.path, target.isDir);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       showToast(`Deleted ${target.name}`, 'success');
-      loadDirectory(currentPath, true);
+      loadDirectory(currentPathRef.current || currentPath, true);
     } catch (e) {
       showToast(redactSecrets(e), 'error');
     }
@@ -307,22 +434,31 @@ export default function SftpBrowserScreen() {
   };
 
   const relSub = basePath && currentPath ? displayRelativePath(currentPath, basePath) : '';
+  const cwdDisplay = relSub ? `${account?.baseDir || '~'}/${relSub}` : (account?.baseDir || '~');
 
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <TopBar
         large
         title={account?.label || 'SFTP'}
-        subtitle={relSub ? `${account?.baseDir}/${relSub}` : account?.baseDir}
+        subtitle={cwdDisplay}
         actions={[
           { icon: 'swap-horizontal', label: 'Switch site', onPress: backToSites },
           { icon: 'folder-plus-outline', label: 'New folder', onPress: () => setNewDirVisible(true) },
           {
             icon: 'cog-outline',
-            label: 'Server settings',
+            label: 'Settings',
             onPress: () => router.push(`/sftp-setup?id=${encodeURIComponent(accountId)}`),
           },
         ]}
+      />
+
+      <SftpPathBar
+        baseLabel={account?.baseDir || '~'}
+        basePath={basePath}
+        currentPath={currentPath}
+        onNavigate={(target) => loadDirectory(target)}
+        onJumpPrompt={() => setJumpPathVisible(true)}
       />
 
       <SearchField value={searchQuery} onChangeText={setSearchQuery} placeholder="Search files" />
@@ -342,7 +478,7 @@ export default function SftpBrowserScreen() {
             {errorText}
           </Text>
           <View style={{ flexDirection: 'row', gap: 10, marginTop: 20 }}>
-            <Button mode="contained" icon="refresh" onPress={() => loadDirectory(currentPath || undefined)}>
+            <Button mode="contained" icon="refresh" onPress={() => loadDirectory(currentPathRef.current || undefined)}>
               Retry
             </Button>
             <Button mode="outlined" icon="cog-outline" onPress={() => router.push(`/sftp-setup?id=${encodeURIComponent(accountId)}`)}>
@@ -361,14 +497,21 @@ export default function SftpBrowserScreen() {
           refreshControl={
             <RefreshControl
               refreshing={isRefreshing}
-              onRefresh={() => loadDirectory(currentPath || undefined, true)}
+              onRefresh={() => loadDirectory(currentPathRef.current || undefined, true)}
               colors={[theme.colors.primary]}
               progressBackgroundColor={theme.colors.surface}
             />
           }
           ListHeaderComponent={
-            folders.length ? (
+            canGoUp || folders.length ? (
               <View style={styles.folderRow}>
+                {canGoUp ? (
+                  <FolderChip
+                    name=".."
+                    onPress={navigateUp}
+                    onMenu={() => navigateUp()}
+                  />
+                ) : null}
                 {folders.map((d) => (
                   <FolderChip
                     key={d.path}
@@ -386,7 +529,7 @@ export default function SftpBrowserScreen() {
           ListEmptyComponent={
             isLoading ? (
               <CardGridSkeleton />
-            ) : folders.length === 0 ? (
+            ) : folders.length === 0 && !canGoUp ? (
               <View style={styles.emptyState}>
                 <Avatar.Icon
                   size={64}
@@ -403,20 +546,47 @@ export default function SftpBrowserScreen() {
         />
       )}
 
-      <View style={[styles.fabContainer, { bottom: 16 + insets.bottom }]}>
-        {canGoUp && (
-          <FAB size="small" variant="surface" icon="arrow-up" accessibilityLabel="Up one folder" onPress={navigateUp} />
-        )}
-        {account?.capsuleUrl ? (
-          <FAB
-            variant="tertiary"
-            icon="open-in-new"
-            accessibilityLabel="Open site"
-            onPress={() => Linking.openURL(account.capsuleUrl!).catch(() => {})}
-          />
-        ) : null}
-        <ExpressiveFab icon="plus" label="New File" onPress={() => setNewFileVisible(true)} />
-      </View>
+      {/* Expandable terminal output drawer (collapsed by default, expands only when tapped). */}
+      <TerminalOutputDrawer
+        result={cmdResult}
+        expanded={drawerExpanded}
+        onToggle={() => setDrawerExpanded((v) => !v)}
+        onClear={() => {
+          setDrawerExpanded(false);
+          setCmdResult(null);
+        }}
+        bottomInset={insets.bottom}
+      />
+
+      {/* Quick Command FAB sits directly to the left of the open-link FAB, above New File. */}
+      {!drawerExpanded ? (
+        <View style={[styles.fabContainer, { bottom: 16 + insets.bottom }]}>
+          {canGoUp && (
+            <FAB size="small" variant="surface" icon="arrow-up" accessibilityLabel="Up one folder" onPress={navigateUp} />
+          )}
+          <View style={styles.fabRow}>
+            <FAB
+              variant="secondary"
+              icon="console"
+              accessibilityLabel="Quick command"
+              loading={cmdRunning}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                setCmdVisible(true);
+              }}
+            />
+            {account?.capsuleUrl ? (
+              <FAB
+                variant="tertiary"
+                icon="open-in-new"
+                accessibilityLabel="Open site"
+                onPress={() => Linking.openURL(account.capsuleUrl!).catch(() => {})}
+              />
+            ) : null}
+          </View>
+          <ExpressiveFab icon="plus" label="New File" onPress={() => setNewFileVisible(true)} />
+        </View>
+      ) : null}
 
       <Portal>
         <ItemMenu
@@ -449,6 +619,16 @@ export default function SftpBrowserScreen() {
           onConfirm={handleCreateDir}
         />
         <NameDialog
+          visible={jumpPathVisible}
+          title="Jump to folder"
+          label="Remote path"
+          placeholder="public_gemini/posts"
+          initialValue={relSub}
+          confirmLabel="Go"
+          onDismiss={() => setJumpPathVisible(false)}
+          onConfirm={handleJumpToPath}
+        />
+        <NameDialog
           visible={!!renameTarget}
           title={renameTarget?.isDir ? 'Rename Folder' : 'Rename File'}
           label="New name"
@@ -456,6 +636,14 @@ export default function SftpBrowserScreen() {
           confirmLabel="Rename"
           onDismiss={() => setRenameTarget(null)}
           onConfirm={handleRename}
+        />
+        <QuickCommandDialog
+          visible={cmdVisible}
+          accountId={accountId}
+          cwdDisplay={cwdDisplay}
+          isRunning={cmdRunning}
+          onDismiss={() => setCmdVisible(false)}
+          onRun={handleRunCommand}
         />
         <ConfirmDialog
           visible={!!deleteTarget}
@@ -480,7 +668,7 @@ export default function SftpBrowserScreen() {
             setTrustProbe(null);
             if (!p) return;
             await trustHostKey(p.host, p.port, p.fingerprint, p.keyType);
-            loadDirectory(currentPath || undefined);
+            loadDirectory(currentPathRef.current || undefined);
           }}
         />
         <HostKeyMismatchDialog
@@ -496,7 +684,7 @@ export default function SftpBrowserScreen() {
             setMismatch(null);
             if (!m) return;
             await trustHostKey(m.host, m.port, m.actualFingerprint, m.hostKeyType);
-            loadDirectory(currentPath || undefined);
+            loadDirectory(currentPathRef.current || undefined);
           }}
         />
       </Portal>
@@ -506,8 +694,9 @@ export default function SftpBrowserScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  cardGrid: { paddingHorizontal: 11, paddingTop: 0, paddingBottom: 100 },
+  cardGrid: { paddingHorizontal: 11, paddingTop: 0, paddingBottom: 140 },
   folderRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 4, paddingBottom: 4 },
   emptyState: { flex: 1, padding: 48, alignItems: 'center', justifyContent: 'center' },
   fabContainer: { position: 'absolute', right: 16, alignItems: 'flex-end', gap: 12 },
+  fabRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
 });
