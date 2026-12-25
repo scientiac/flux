@@ -4,9 +4,9 @@
   <img src="assets/images/favicon.svg" width="120" alt="App Icon" />
 </p>
 
-A react native app to update blog posts for markdown based github hosted SSG.
+A React Native app for writing and managing blog posts on Markdown-based GitHub-hosted static site generators and Tildeverse/pubnix servers over SFTP/SSH.
 
-It connects to your github and has the ability to create and edit markdown files on the said directory of your selected repo. 
+Connect to GitHub to create and edit Markdown posts in your repo, or add any pubnix/SSH server over SFTP without requiring GitHub sign-in.
 
 <p align="center">
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/scientiac/flux">
@@ -29,6 +29,16 @@ My sister didn't want to learn git and GitHub just to post some posts and blogs 
 
 And importantly, without having to pay a subscription to something not very essential while struggling to sustain life as a student.
 
+## SFTP / Pubnix Support
+
+Flux also supports browsing, editing, and managing files directly on pubnix and SSH servers over SFTP (kept completely separate from GitHub flows). See [`sftp.md`](sftp.md) for implementation details.
+
+- **Editing & ASCII art parity**: Uses [Joon](https://github.com/scientiac/joon)'s exact **JetBrains Mono** setup (`fontSize: 14`, `lineHeight: floor(fontSize * 1.31)`, `letterSpacing: 0`, `includeFontPadding: false`) with horizontal scrolling identically across both editor and live preview modes (`.gmi` Gemtext and monospace files like `gophermap`, `.plan`, `.project`, and Spartan), plus a quick-insert syntax bar (`H1`–`H3`, `=>`, ```` ``` ````, `>`, `*`).
+- **Improved card previews**: Gemtext snippets include preformatted/ASCII blocks and secondary headings, Markdown files reuse frontmatter stripping, plain-text/ASCII snippets render in monospace, and uncached files show clean human-readable sizes.
+- **Navigation & context**: Unified sites list with `Continue Writing` hero tracking across both GitHub repos and SFTP servers, an inline editable breadcrumb path bar (edit on tap, navigate on Enter, cancel with `×`), a `..` parent directory chip, and preserved active directory context across opening/closing files and reconnects.
+- **Quick commands & terminal drawer**: A console FAB (beside the open-link button, above New File) runs SSH commands bound directly to the active SFTP directory, with quick-insert presets, saved history, error-only toast notifications, and an expandable monospace terminal output drawer that stays collapsed by default.
+- **Security & reliability**: Ed25519 key generation/import or password auth stored only in `expo-secure-store`, strict TOFU host-key pinning with mismatch protection, complete masking of SSH and host keys in Settings after setup, atomic temp-file + rename saves, silent auto-reconnect on dropped connections, and pre-save remote timestamp conflict warnings.
+
 ## Development (Expo Go)
 
 ```sh
@@ -36,7 +46,7 @@ npm ci
 npx expo start --go --tunnel   # --tunnel because the phone can't reach WSL2 directly
 ```
 
-Open the URL from inside the Expo Go app (its own QR scanner), not the phone camera. For GitHub login, set the OAuth App's callback URL to the `exp://…` redirect URI printed in the terminal, and set it back to `flux://` before installing a release APK. Material You colours aren't available in Expo Go; the app falls back to the default palette there.
+Open the URL from inside the Expo Go app (its own QR scanner), not the phone camera. For GitHub login, set the OAuth App's callback URL to the `exp://…` redirect URI printed in the terminal, and set it back to `flux://` before installing a release APK. Material You colours aren't available in Expo Go; the app falls back to the default palette there. The native SFTP module requires a dev client or release APK (not Expo Go).
 
 ## Building
 
