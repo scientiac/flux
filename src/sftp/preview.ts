@@ -90,25 +90,42 @@ export function parseGemtext(source: string): GemtextBlock[] {
   return blocks;
 }
 
-/** Extract a concise card preview (first heading + body snippet) for the file browser. */
-export function gemtextSnippet(source: string): { title?: string; text: string } {
+/** Extract a concise card preview (first heading + body snippet, including preformatted blocks) for the file browser. */
+export function gemtextSnippet(source: string): { title?: string; text: string; mono?: boolean } {
   const blocks = parseGemtext(source);
   let title: string | undefined;
+  let hasPre = false;
   const parts: string[] = [];
+  let total = 0;
 
   for (const b of blocks) {
+    if (b.type === 'blank') continue;
     if (!title && b.type === 'heading' && b.text) {
       title = b.text;
       continue;
     }
-    if (b.type === 'paragraph') parts.push(b.text);
-    else if (b.type === 'link') parts.push(`→ ${b.label}`);
-    else if (b.type === 'quote') parts.push(b.text);
-    else if (b.type === 'list') parts.push(b.items.map((i) => `• ${i}`).join('\n'));
-    if (parts.join('\n').length >= 320) break;
+    let chunk = '';
+    if (b.type === 'heading' && b.text) chunk = b.text;
+    else if (b.type === 'paragraph') chunk = b.text.trim();
+    else if (b.type === 'link') chunk = `→ ${b.label}`;
+    else if (b.type === 'quote') chunk = b.text.trim();
+    else if (b.type === 'list') chunk = b.items.map((i) => `• ${i}`).join('\n');
+    else if (b.type === 'pre') {
+      const lines = b.lines.filter((l) => l.trim().length > 0);
+      if (lines.length) {
+        hasPre = true;
+        chunk = lines.slice(0, 6).join('\n');
+      } else if (b.alt) {
+        chunk = `[${b.alt}]`;
+      }
+    }
+    if (!chunk) continue;
+    parts.push(chunk);
+    total += chunk.length + 1;
+    if (total >= 320) break;
   }
 
-  return { title, text: parts.join('\n').slice(0, 320) };
+  return { title, text: parts.join('\n').slice(0, 320).trim(), mono: hasPre };
 }
 
 function isSafeOpenableUrl(url: string): boolean {

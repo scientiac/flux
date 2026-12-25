@@ -3,6 +3,7 @@ import React, { memo, useState } from 'react';
 import { type GestureResponderEvent, StyleSheet, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import { Shape } from '../constants/theme';
+import { MONO } from '../src/sftp/fonts';
 import { previewable } from '../lib/image-cache';
 import RemoteImage from './RemoteImage';
 import type { Preview } from '../lib/post-preview';
@@ -22,6 +23,7 @@ type Props = {
     metaAccent?: boolean;
     pending?: boolean;
     icon?: string;
+    mono?: boolean;
     onPress: () => void;
     onMenu: (e: GestureResponderEvent) => void;
 };
@@ -30,7 +32,7 @@ type Props = {
  * Keep-style note card, M3 outlined card with the filename notched into the
  * top border. Fixed image ratio keeps masonry layout stable while images load.
  */
-function PostCard({ label, preview, image: imageSource, imageName, meta, metaAccent, pending, icon, onPress, onMenu }: Props) {
+function PostCard({ label, preview, image: imageSource, imageName, meta, metaAccent, pending, icon, mono, onPress, onMenu }: Props) {
     const theme = useTheme();
     // Only things that can't be previewed (a video/PDF link, an external URL that keeps failing)
     // are left out; repo images show a loader in their slot until they arrive.
@@ -78,7 +80,14 @@ function PostCard({ label, preview, image: imageSource, imageName, meta, metaAcc
                             <Bone width="60%" height={10} />
                         </View>
                     ) : preview.text ? (
-                        <Text variant="bodySmall" numberOfLines={image ? 4 : 8} style={{ color: tone.fg, opacity: 0.82, lineHeight: 18 }}>
+                        <Text
+                            variant="bodySmall"
+                            numberOfLines={image ? 4 : 8}
+                            style={[
+                                { color: tone.fg, opacity: 0.82, lineHeight: 18 },
+                                mono && { fontFamily: MONO, fontSize: 11, lineHeight: Math.floor(11 * 1.31), letterSpacing: 0, includeFontPadding: false },
+                            ]}
+                        >
                             {preview.text}
                         </Text>
                     ) : icon && !preview.title ? (

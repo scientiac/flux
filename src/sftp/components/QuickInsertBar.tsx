@@ -13,7 +13,7 @@ export interface SyntaxInsertion {
   nextSelection: { start: number; end: number };
 }
 
-type SnippetKind = 'h1' | 'h2' | 'h3' | 'link' | 'quote' | 'list' | 'code' | 'rule';
+type SnippetKind = 'h1' | 'h2' | 'h3' | 'link' | 'quote' | 'list' | 'code';
 
 interface SnippetButton {
   kind: SnippetKind;
@@ -30,7 +30,6 @@ const SNIPPETS: SnippetButton[] = [
   { kind: 'code', label: '```', icon: 'code-tags', accessibilityLabel: 'Insert preformatted code block' },
   { kind: 'quote', label: '>', icon: 'format-quote-open', accessibilityLabel: 'Insert quote line' },
   { kind: 'list', label: '*', icon: 'format-list-bulleted', accessibilityLabel: 'Insert list item' },
-  { kind: 'rule', label: '───', accessibilityLabel: 'Insert horizontal box-drawing rule' },
 ];
 
 /**
@@ -70,18 +69,7 @@ export function applySyntaxSnippet(
     };
   }
 
-  if (kind === 'rule') {
-    const lead = atLineStart ? '' : '\n';
-    const trail = atLineEnd ? '' : '\n';
-    const rule = `${lead}────────────────────────────────${trail}`;
-    const caretPos = start + rule.length;
-    return {
-      nextContent: before + rule + after,
-      nextSelection: { start: caretPos, end: caretPos },
-    };
-  }
-
-  const prefixMap: Record<Exclude<SnippetKind, 'code' | 'rule'>, string> = {
+  const prefixMap: Record<Exclude<SnippetKind, 'code'>, string> = {
     h1: '# ',
     h2: '## ',
     h3: '### ',

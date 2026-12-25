@@ -16,6 +16,7 @@ import TopBar from '../../../components/TopBar';
 import { useAppContext } from '../../../context/AppContext';
 import { useAppNavigation } from '../../../hooks/use-app-navigation';
 import { classifyFile, isEditable, notEditableMessage } from '../../../lib/file-types';
+import { previewOf } from '../../../lib/post-preview';
 import type { NativeExecResult } from '../../../modules/sftp-client/src';
 import {
   deleteEntry,
@@ -42,6 +43,13 @@ import {
   type SftpEntry,
 } from '../types';
 import { HostKeyMismatchDialog, HostKeyTrustDialog } from './HostKeyDialogs';
+
+const formatFileSize = (bytes: number) => {
+  if (!bytes || bytes <= 0) return 'Empty file';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 const formatRelativeDate = (ms: number) => {
   if (!ms) return undefined;
@@ -129,7 +137,6 @@ export default function SftpBrowserScreen() {
 
   const [newFileVisible, setNewFileVisible] = useState(false);
   const [newDirVisible, setNewDirVisible] = useState(false);
-  const [jumpPathVisible, setJumpPathVisible] = useState(false);
   const [renameTarget, setRenameTarget] = useState<SftpEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SftpEntry | null>(null);
 
@@ -314,16 +321,17 @@ export default function SftpBrowserScreen() {
   };
 
   const handleJumpToPath = (rawPath: string) => {
-    setJumpPathVisible(false);
     const trimmed = rawPath.trim();
     if (!trimmed) return;
     const base = basePathRef.current || basePath;
     if (!base) return;
     let target: string;
-    if (trimmed === '~') {
+    if (trimmed === '~' || (account?.baseDir && trimmed === account.baseDir)) {
       target = base;
     } else if (trimmed.startsWith('~/')) {
       target = normalizeAbsolute(joinRemotePath(base, trimmed.slice(2)));
+    } else if (account?.baseDir && account.baseDir !== '~' && trimmed.startsWith(account.baseDir + '/')) {
+      target = normalizeAbsolute(joinRemotePath(base, trimmed.slice(account.baseDir.length + 1)));
     } else if (trimmed.startsWith('/')) {
       target = normalizeAbsolute(trimmed);
     } else {
@@ -346,8 +354,7 @@ export default function SftpBrowserScreen() {
       setDrawerExpanded(false);
       setCmdVisible(false);
       if (!res.timedOut && res.exitCode === 0) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        showToast(`Command succeeded: ${command}`, 'success');
+        Haptics.selectionAsync();
       } else {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         const reason = res.timedOut ? 'timed out' : `exit ${res.exitCode}`;
@@ -414,17 +421,30 @@ export default function SftpBrowserScreen() {
   const renderCard = ({ item }: { item: SftpEntry }) => {
     const kind = classifyFile(item.name);
     const cached = peekCachedFile(accountId, item.path);
+    const sizeLabel = formatFileSize(item.size);
+    const gmiPreview = cached !== null && kind === 'gemtext' ? gemtextSnippet(cached) : null;
     const preview =
       cached !== null
         ? kind === 'gemtext'
-          ? gemtextSnippet(cached)
-          : { text: cached.slice(0, 260) }
-        : { text: kind === 'gemtext' ? 'Gemtext document' : `${item.size ? `${item.size} B` : 'File'}` };
+          ? { title: gmiPreview?.title, text: gmiPreview?.text ?? '' }
+          : kind === 'markdown'
+            ? previewOf(`${item.path}:${item.modifiedAt}`, cached)
+            : { text: cached.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim().slice(0, 260) }
+        : {
+            text:
+              kind === 'gemtext'
+                ? `Gemtext · ${sizeLabel}`
+                : kind === 'markdown'
+                  ? `Markdown · ${sizeLabel}`
+                  : sizeLabel,
+          };
+    const monoPreview = cached !== null && (kind === 'text' || !!gmiPreview?.mono);
 
     return (
       <PostCard
         label={item.name}
         preview={preview}
+        mono={monoPreview}
         icon={kind === 'gemtext' ? 'zodiac-gemini' : kind === 'markdown' ? 'file-document-outline' : 'file-outline'}
         meta={formatRelativeDate(item.modifiedAt)}
         onPress={() => handleOpenFile(item)}
@@ -458,7 +478,7 @@ export default function SftpBrowserScreen() {
         basePath={basePath}
         currentPath={currentPath}
         onNavigate={(target) => loadDirectory(target)}
-        onJumpPrompt={() => setJumpPathVisible(true)}
+        onJumpPath={handleJumpToPath}
       />
 
       <SearchField value={searchQuery} onChangeText={setSearchQuery} placeholder="Search files" />
@@ -617,16 +637,6 @@ export default function SftpBrowserScreen() {
           confirmLabel="Create"
           onDismiss={() => setNewDirVisible(false)}
           onConfirm={handleCreateDir}
-        />
-        <NameDialog
-          visible={jumpPathVisible}
-          title="Jump to folder"
-          label="Remote path"
-          placeholder="public_gemini/posts"
-          initialValue={relSub}
-          confirmLabel="Go"
-          onDismiss={() => setJumpPathVisible(false)}
-          onConfirm={handleJumpToPath}
         />
         <NameDialog
           visible={!!renameTarget}
