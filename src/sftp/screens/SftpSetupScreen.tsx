@@ -5,7 +5,7 @@ import { File } from 'expo-file-system';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { Button, Portal, Switch, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmDialog from '../../../components/ConfirmDialog';
@@ -22,6 +22,7 @@ import {
   isSftpNativeAvailable,
   trustHostKey,
 } from '../client';
+import { MONO } from '../fonts';
 import { getPinnedHostKey, removePinnedHostKey } from '../hostKeys';
 import { normalizeBaseDir } from '../path';
 import { redactSecrets } from '../redact';
@@ -74,7 +75,8 @@ export default function SftpSetupScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { showToast } = useAppContext();
   const nativeAvailable = isSftpNativeAvailable();
-  const mono = Platform.select({ ios: 'Courier', default: 'monospace' });
+  const mono = MONO;
+  const MASK_LONG = '••••••••••••••••••••••••••••••••';
 
   const [editingId, setEditingId] = useState<string | null>(id ? String(id) : null);
   const [existing, setExisting] = useState<SftpAccount | null>(null);
@@ -92,6 +94,8 @@ export default function SftpSetupScreen() {
   const [hasStoredKey, setHasStoredKey] = useState(false);
   const [publicKey, setPublicKey] = useState('');
   const [publicKeyFp, setPublicKeyFp] = useState('');
+  const [showKeyPasteInput, setShowKeyPasteInput] = useState(false);
+  const [justGeneratedKey, setJustGeneratedKey] = useState(false);
   const [passphrase, setPassphrase] = useState('');
   const [password, setPassword] = useState('');
   const [hasStoredPassword, setHasStoredPassword] = useState(false);
@@ -183,6 +187,8 @@ export default function SftpSetupScreen() {
       setPublicKeyFp(generated.fingerprint);
       setPassphrase('');
       setHasStoredKey(true);
+      setJustGeneratedKey(true);
+      setShowKeyPasteInput(false);
       await Clipboard.setStringAsync(generated.publicKeyOpenSsh);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast('Ed25519 key generated. Public key copied!', 'success');
@@ -214,7 +220,9 @@ export default function SftpSetupScreen() {
       setAuthMethod('key');
       setPublicKey('');
       setPublicKeyFp('');
-      showToast('Key loaded into memory (saved to SecureStore on Save).', 'info');
+      setJustGeneratedKey(false);
+      setShowKeyPasteInput(false);
+      showToast('Key imported and masked (saved to SecureStore on Save).', 'info');
     } catch (e) {
       showToast(redactSecrets(e), 'error');
     }
@@ -256,6 +264,8 @@ export default function SftpSetupScreen() {
       if (privateKey.trim()) setHasStoredKey(true);
       setPrivateKey('');
       setPassphrase('');
+      setJustGeneratedKey(false);
+      setShowKeyPasteInput(false);
     } else {
       await saveSftpCredentials(acct.id, {
         ...(password ? { password } : {}),
@@ -411,7 +421,7 @@ export default function SftpSetupScreen() {
   return (
     <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
       <TopBar
-        title={existing ? 'SFTP server settings' : 'Add SFTP server'}
+        title={existing ? 'Settings' : 'Add SFTP server'}
         subtitle="Pubnix / SSH server"
         onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))}
         actions={[
@@ -549,43 +559,61 @@ export default function SftpSetupScreen() {
                 </Button>
               </View>
 
-              {publicKey ? (
+              {hasStoredKey || privateKey.trim() ? (
                 <View style={[styles.pubBox, { backgroundColor: theme.colors.secondaryContainer }]}>
                   <View style={styles.pubHeader}>
-                    <Text variant="labelSmall" style={{ color: theme.colors.onSecondaryContainer, fontWeight: '700' }}>
-                      PUBLIC KEY (~/.ssh/authorized_keys)
-                    </Text>
-                    <Button compact icon="content-copy" onPress={handleCopyPublicKey}>
-                      Copy
-                    </Button>
+                    <View style={styles.maskedLabelRow}>
+                      <MaterialCommunityIcons name="shield-key-outline" size={16} color={theme.colors.onSecondaryContainer} />
+                      <Text variant="labelSmall" style={{ color: theme.colors.onSecondaryContainer, fontWeight: '700' }}>
+                        {privateKey.trim() ? 'KEY READY (MASKED)' : 'KEY STORED (MASKED)'}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                      {justGeneratedKey && publicKey ? (
+                        <Button compact icon="content-copy" onPress={handleCopyPublicKey}>
+                          Copy pub
+                        </Button>
+                      ) : null}
+                      <Button compact onPress={() => { setShowKeyPasteInput(v => !v); }}>
+                        {showKeyPasteInput ? 'Hide' : 'Replace'}
+                      </Button>
+                    </View>
                   </View>
                   <Text
-                    selectable
-                    numberOfLines={3}
-                    style={[styles.pubText, { fontFamily: mono, color: theme.colors.onSecondaryContainer }]}
+                    style={[styles.pubText, styles.maskedDots, { fontFamily: mono, color: theme.colors.onSecondaryContainer }]}
+                    accessibilityLabel="SSH key hidden for security"
                   >
-                    {publicKey}
+                    {MASK_LONG}
                   </Text>
-                  {publicKeyFp ? (
-                    <Text variant="labelSmall" style={{ color: theme.colors.onSecondaryContainer, opacity: 0.72 }}>
-                      {publicKeyFp}
-                    </Text>
-                  ) : null}
+                  <Text variant="labelSmall" style={{ color: theme.colors.onSecondaryContainer, opacity: 0.72 }}>
+                    {justGeneratedKey
+                      ? 'Public key copied to clipboard for ~/.ssh/authorized_keys.'
+                      : 'Hidden after setup. Key material never appears in the UI.'}
+                  </Text>
                 </View>
               ) : null}
 
-              <Field
-                surface="screen"
-                label={hasStoredKey ? 'Replace private key (stored in SecureStore)' : 'Private key (OpenSSH / PEM)'}
-                value={privateKey}
-                onChangeText={setPrivateKey}
-                multiline
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                style={{ minHeight: 112 }}
-                contentStyle={{ fontFamily: mono, fontSize: 12, lineHeight: 17, paddingTop: 14 }}
-              />
+              {(!hasStoredKey && !privateKey.trim()) || showKeyPasteInput ? (
+                <Field
+                  surface="screen"
+                  label={hasStoredKey || privateKey.trim() ? 'Paste replacement private key' : 'Private key (OpenSSH / PEM)'}
+                  value={showKeyPasteInput ? '' : privateKey}
+                  onChangeText={(val) => {
+                    setPrivateKey(val);
+                    if (val.includes('END ') && val.includes('PRIVATE KEY')) {
+                      setJustGeneratedKey(false);
+                      setShowKeyPasteInput(false);
+                      showToast('Replacement key masked and ready to save.', 'info');
+                    }
+                  }}
+                  multiline
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder="Paste private key (masked automatically)"
+                  style={{ minHeight: 96 }}
+                  contentStyle={{ fontFamily: mono, fontSize: 12, lineHeight: 17, paddingTop: 14 }}
+                />
+              ) : null}
               <Field
                 surface="screen"
                 label="Key passphrase (optional)"
@@ -634,15 +662,24 @@ export default function SftpSetupScreen() {
           {pinnedHostKey ? (
             <View style={[styles.pubBox, { backgroundColor: theme.colors.surfaceVariant }]}>
               <View style={styles.pubHeader}>
-                <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant, fontWeight: '700' }}>
-                  PINNED HOST KEY ({pinnedHostKey.keyType})
-                </Text>
+                <View style={styles.maskedLabelRow}>
+                  <MaterialCommunityIcons name="shield-lock-outline" size={16} color={theme.colors.onSurfaceVariant} />
+                  <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant, fontWeight: '700' }}>
+                    HOST KEY PINNED
+                  </Text>
+                </View>
                 <Button compact textColor={theme.colors.error} onPress={handleResetFingerprint}>
                   Reset
                 </Button>
               </View>
-              <Text selectable style={[styles.pubText, { fontFamily: mono, color: theme.colors.onSurface }]}>
-                {pinnedHostKey.fingerprint}
+              <Text
+                style={[styles.pubText, styles.maskedDots, { fontFamily: mono, color: theme.colors.onSurface }]}
+                accessibilityLabel="Pinned host key hidden for security"
+              >
+                {MASK_LONG}
+              </Text>
+              <Text variant="labelSmall" style={{ color: theme.colors.onSurfaceVariant, opacity: 0.75 }}>
+                Verified and masked in secure storage.
               </Text>
             </View>
           ) : (
@@ -717,7 +754,9 @@ const styles = StyleSheet.create({
   keyActions: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   pubBox: { borderRadius: Shape.medium, padding: 12, gap: 6 },
   pubHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  maskedLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   pubText: { fontSize: 11, lineHeight: 16 },
+  maskedDots: { letterSpacing: 1.5, fontSize: 12 },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   iconBubble: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
 });
