@@ -45,3 +45,5 @@ app-example
 # Windows download metadata (created when copying files into WSL)
 *:Zone.Identifier
 *Zone.Identifier
+/.cache/npm/_logs
+/.direnv
