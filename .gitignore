@@ -47,3 +47,4 @@ app-example
 *Zone.Identifier
 /.cache/npm/_logs
 /.direnv
+/.cache/npm/_cacache
